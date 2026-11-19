@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { getData, saveData } from "../utils/storage";
 import { useNavigate } from "react-router-dom";
 
@@ -8,6 +8,7 @@ export default function CompanyTracker() {
   const [newRole, setNewRole] = useState("");
   const [selectedCompany, setSelectedCompany] = useState(null);
   const [skills] = useState(() => getData("skillTracker") || []);
+  const [customSkillInput, setCustomSkillInput] = useState("");
   const navigate = useNavigate();
 
   const addCompany = () => {
@@ -15,13 +16,13 @@ export default function CompanyTracker() {
 
     const companyKey = `${newCompany.trim()}-${Date.now()}`;
     const updatedCompanies = {
-      ...companies,
       [companyKey]: {
         name: newCompany.trim(),
         role: newRole.trim(),
         skills: [],
-        addedDate: new Date().toISOString()
-      }
+        addedDate: new Date().toISOString(),
+      },
+      ...companies,
     };
 
     setCompanies(updatedCompanies);
@@ -31,31 +32,35 @@ export default function CompanyTracker() {
   };
 
   const addSkillToCompany = (companyKey, skillName) => {
+    if (!skillName || !skillName.trim()) return;
+    const cleanName = skillName.trim();
     const updatedCompanies = { ...companies };
     if (!updatedCompanies[companyKey].skills) updatedCompanies[companyKey].skills = [];
 
-    if (!updatedCompanies[companyKey].skills.includes(skillName)) {
-      updatedCompanies[companyKey].skills.push(skillName);
+    if (!updatedCompanies[companyKey].skills.includes(cleanName)) {
+      updatedCompanies[companyKey].skills.push(cleanName);
       setCompanies(updatedCompanies);
       saveData("companyTrackers", updatedCompanies);
 
-      // Sync to global skill tracker
+      // Sync to global tracker
       const globalSkills = getData("skillTracker") || [];
-      if (!globalSkills.find(s => s.name.toLowerCase() === skillName.toLowerCase())) {
-        const updatedGlobal = [...globalSkills, { name: skillName, learned: false }];
+      if (!globalSkills.find((s) => (typeof s === "string" ? s : s.name).toLowerCase() === cleanName.toLowerCase())) {
+        const updatedGlobal = [...globalSkills, { name: cleanName, learned: false }];
         saveData("skillTracker", updatedGlobal);
       }
     }
+    setCustomSkillInput("");
   };
 
   const removeSkillFromCompany = (companyKey, skillName) => {
     const updatedCompanies = { ...companies };
-    updatedCompanies[companyKey].skills = updatedCompanies[companyKey].skills.filter(s => s !== skillName);
+    updatedCompanies[companyKey].skills = updatedCompanies[companyKey].skills.filter((s) => s !== skillName);
     setCompanies(updatedCompanies);
     saveData("companyTrackers", updatedCompanies);
   };
 
   const deleteCompany = (companyKey) => {
+    if (!window.confirm("Remove this company from your tracker?")) return;
     const updatedCompanies = { ...companies };
     delete updatedCompanies[companyKey];
     setCompanies(updatedCompanies);
@@ -65,123 +70,197 @@ export default function CompanyTracker() {
 
   const calculateReadiness = (companySkills) => {
     if (!companySkills || companySkills.length === 0) return 0;
-    const learnedSkills = companySkills.filter(name => {
-      const s = skills.find(obj => obj.name === name);
-      return s && s.learned;
+    const learnedSkills = companySkills.filter((name) => {
+      const s = skills.find((obj) => (typeof obj === "string" ? obj : obj.name).toLowerCase() === name.toLowerCase());
+      return s && (typeof s === "string" ? false : s.learned);
     });
     return Math.round((learnedSkills.length / companySkills.length) * 100);
   };
 
-  const getStatusInfo = (ready) => {
-    if (ready >= 80) return { label: "Deployment Ready", color: "hsl(var(--success))" };
-    if (ready >= 50) return { label: "Developing", color: "hsl(var(--warning))" };
-    return { label: "High Gap", color: "hsl(var(--danger))" };
+  const getStatusBadge = (ready) => {
+    if (ready >= 75) {
+      return { label: "Interview Ready", color: "#059669", bg: "#ECFDF5", border: "#A7F3D0" };
+    }
+    if (ready >= 40) {
+      return { label: "Developing", color: "#D97706", bg: "#FFFBEB", border: "#FDE68A" };
+    }
+    return { label: "High Skill Gap", color: "#DC2626", bg: "#FEF2F2", border: "#FECACA" };
   };
 
   return (
-    <div className="animate-fade-in" style={trackerLayout}>
-      <header style={headerStyle}>
-        <div style={headerText}>
-          <h1 className="glow-text" style={titleStyle}>Target Enterprise Tracker</h1>
-          <p style={subtitleStyle}>Strategize your application roadmap and monitor placement readiness.</p>
+    <div className="animate-fade-in" style={containerLayout}>
+      {/* Header */}
+      <header className="responsive-header-row">
+        <div>
+          <div style={tagBadge}>Application Intelligence</div>
+          <h1 style={titleStyle}>Target Enterprise Tracker</h1>
+          <p style={subtitleStyle}>
+            Map target employers, track required competencies, and measure placement readiness company by company.
+          </p>
         </div>
-        <div style={headerActions}>
-           <button style={actionBtn} onClick={() => navigate("/analyzer")}>
-             Analyze JD 🔍
-           </button>
-           <button style={actionBtn} onClick={() => navigate("/jobs")}>
-             Explore Jobs 🎯
-           </button>
+
+        <div className="responsive-action-group">
+          <button className="btn-secondary" onClick={() => navigate("/analyzer")}>
+            Analyze JD 🔍
+          </button>
+          <button className="btn-primary" onClick={() => navigate("/jobs")}>
+            Explore Jobs 💼
+          </button>
         </div>
       </header>
 
-      {/* Control Zone */}
-      <section className="glass-card" style={controlZone}>
-         <div style={inputRow}>
-            <div style={inputGroup}>
-               <label style={labelStyle}>Company Name</label>
-               <input 
-                 style={inputStyle} 
-                 placeholder="e.g. Google" 
-                 value={newCompany}
-                 onChange={(e) => setNewCompany(e.target.value)}
-               />
-            </div>
-            <div style={inputGroup}>
-               <label style={labelStyle}>Target Role</label>
-               <input 
-                 style={inputStyle} 
-                 placeholder="e.g. SWE Intern" 
-                 value={newRole}
-                 onChange={(e) => setNewRole(e.target.value)}
-               />
-            </div>
-            <button style={deployBtn} onClick={addCompany}>Initiate Tracker</button>
-         </div>
+      {/* Add Company Control Card */}
+      <section className="glass-card responsive-card-pad" style={controlCard}>
+        <div style={controlTitle}>+ Add Target Company</div>
+        <div style={inputRow}>
+          <div style={inputGroup}>
+            <label style={labelStyle}>Company Name</label>
+            <input
+              style={inputStyle}
+              placeholder="e.g. Google, Stripe, Microsoft"
+              value={newCompany}
+              onChange={(e) => setNewCompany(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addCompany()}
+            />
+          </div>
+          <div style={inputGroup}>
+            <label style={labelStyle}>Target Role</label>
+            <input
+              style={inputStyle}
+              placeholder="e.g. Frontend Engineer, SWE Intern"
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addCompany()}
+            />
+          </div>
+          <button className="btn-primary" style={{ padding: "12px 24px", height: "46px" }} onClick={addCompany}>
+            Add Company
+          </button>
+        </div>
       </section>
 
-      {/* Grid */}
-      <div style={companiesGrid}>
+      {/* Grid of Company Cards */}
+      <div className="companies-responsive-grid">
         {Object.keys(companies).length === 0 ? (
-          <div style={emptyState}>No enterprise targets locked. Use the JD Analyzer to start.</div>
+          <div className="glass-card" style={emptyState}>
+            <div style={{ fontSize: "42px", marginBottom: "12px" }}>🏢</div>
+            <h3 style={{ fontSize: "17px", fontWeight: "700", color: "#0F172A", marginBottom: "6px" }}>
+              No target companies added
+            </h3>
+            <p style={{ fontSize: "13.5px", color: "#64748B", maxWidth: "400px" }}>
+              Add a target employer above or use the JD Analyzer to import companies along with their required tech stack.
+            </p>
+          </div>
         ) : (
-          Object.entries(companies).map(([key, company]) => {
-            const readiness = calculateReadiness(company.skills);
-            const status = getStatusInfo(readiness);
+          Object.entries(companies).map(([key, comp]) => {
+            const readiness = calculateReadiness(comp.skills);
+            const status = getStatusBadge(readiness);
             const isExpanded = selectedCompany === key;
+            const companySkills = comp.skills || [];
 
             return (
-              <div key={key} className="glass-card animate-fade-in" style={companyCard(isExpanded)}>
-                <div style={cardMain}>
-                  <div style={companyMeta}>
-                    <h3 style={companyNameStyle}>{company.name || key}</h3>
-                    <p style={companyRole}>{company.role || "Specialist Role"}</p>
+              <div key={key} className="glass-card" style={companyCard(isExpanded)}>
+                {/* Top Card Row */}
+                <div style={cardTopRow}>
+                  <div style={companyIdentity}>
+                    <div style={companyAvatar}>{comp.name.charAt(0).toUpperCase()}</div>
+                    <div>
+                      <h3 style={companyNameStyle}>{comp.name}</h3>
+                      <p style={companyRole}>{comp.role}</p>
+                    </div>
                   </div>
-                  <div style={readinessCircle(readiness, status.color)}>
+
+                  {/* Readiness Circle Badge */}
+                  <div style={readinessBadge(status.color, status.bg, status.border)}>
                     {readiness}%
                   </div>
                 </div>
 
-                <div style={statusRow}>
-                  <span style={statusBadge(status.color)}>{status.label}</span>
-                  <span style={skillCount}>{company.skills?.length || 0} skills mapped</span>
+                {/* Progress Bar & Status */}
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <div style={progressBarBg}>
+                    <div style={progressBarFill(readiness, status.color)}></div>
+                  </div>
+                  <div style={statusMetaRow}>
+                    <span style={{ fontSize: "11px", fontWeight: "700", color: status.color, background: status.bg, border: `1px solid ${status.border}`, padding: "2px 8px", borderRadius: "9999px" }}>
+                      {status.label}
+                    </span>
+                    <span style={skillCountText}>
+                      {companySkills.length} skills tracked
+                    </span>
+                  </div>
                 </div>
 
-                <div style={cardActions}>
-                   <button style={isExpanded ? hideBtn : manageBtn} onClick={() => setSelectedCompany(isExpanded ? null : key)}>
-                     {isExpanded ? "Collapse" : "Manage Skill Map"}
-                   </button>
-                   <button style={delBtn} onClick={() => deleteCompany(key)}>🗑️</button>
+                {/* Card Actions */}
+                <div style={cardActionRow}>
+                  <button
+                    onClick={() => setSelectedCompany(isExpanded ? null : key)}
+                    style={isExpanded ? hideBtn : manageBtn}
+                  >
+                    {isExpanded ? "Collapse Details" : "Manage Requirements"}
+                  </button>
+                  <button
+                    onClick={() => deleteCompany(key)}
+                    style={deleteIconBtn}
+                    title="Delete company tracker"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <polyline points="3 6 5 6 21 6"></polyline>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                  </button>
                 </div>
 
+                {/* Expanded Skill Management Drawer */}
                 {isExpanded && (
-                  <div className="animate-fade-in" style={expandedZone}>
-                    <div style={addSkillRow}>
-                       <select 
-                         style={skillSelect}
-                         onChange={(e) => {
-                           if (e.target.value) {
-                             addSkillToCompany(key, e.target.value);
-                             e.target.value = "";
-                           }
-                         }}
-                       >
-                         <option value="">Add Skill Path...</option>
-                         {skills.filter(s => !company.skills?.includes(s.name)).map(s => (
-                           <option key={s.name} value={s.name}>{s.name}</option>
-                         ))}
-                       </select>
-                    </div>
-                    <div style={skillTagCloud}>
-                      {company.skills?.map(sName => {
-                        const isLearned = skills.find(s => s.name === sName)?.learned;
-                        return (
-                          <div key={sName} style={skillTag(isLearned)}>
-                            {sName}
-                            <span style={remBtn} onClick={() => removeSkillFromCompany(key, sName)}>×</span>
-                          </div>
-                        );
-                      })}
+                  <div style={expandedDrawer}>
+                    <h4 style={drawerTitle}>Required Competencies</h4>
+
+                    {/* Skill Tag Cloud */}
+                    {companySkills.length === 0 ? (
+                      <p style={{ fontSize: "12.5px", color: "#94A3B8" }}>
+                        No skills attached yet. Add from your tracker below or type custom skills.
+                      </p>
+                    ) : (
+                      <div style={skillTagCloud}>
+                        {companySkills.map((skName) => {
+                          const sObj = skills.find((s) => (typeof s === "string" ? s : s.name).toLowerCase() === skName.toLowerCase());
+                          const isLearned = sObj && (typeof sObj === "string" ? false : sObj.learned);
+
+                          return (
+                            <span key={skName} style={isLearned ? tagLearned : tagUnlearned}>
+                              {isLearned ? "✓ " : "• "}
+                              {skName}
+                              <button
+                                onClick={() => removeSkillFromCompany(key, skName)}
+                                style={removeTagBtn}
+                                title="Remove requirement"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Add Custom / Quick Skill Row */}
+                    <div style={addSkillInputRow}>
+                      <input
+                        type="text"
+                        placeholder="Add required skill (e.g. Redis, GraphQL)..."
+                        value={customSkillInput}
+                        onChange={(e) => setCustomSkillInput(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && addSkillToCompany(key, customSkillInput)}
+                        style={smallInput}
+                      />
+                      <button
+                        onClick={() => addSkillToCompany(key, customSkillInput)}
+                        className="btn-secondary"
+                        style={{ padding: "6px 14px", fontSize: "12px", whiteSpace: "nowrap" }}
+                      >
+                        + Add
+                      </button>
                     </div>
                   </div>
                 )}
@@ -194,233 +273,308 @@ export default function CompanyTracker() {
   );
 }
 
-// Styles
-const trackerLayout = {
-  maxWidth: "1100px",
-  margin: "0 auto",
+// Minimalist Light Glass Styles
+const containerLayout = {
   display: "flex",
   flexDirection: "column",
-  gap: "32px",
+  gap: "28px",
 };
 
 const headerStyle = {
   display: "flex",
   justifyContent: "space-between",
-  alignItems: "center",
+  alignItems: "flex-end",
   flexWrap: "wrap",
-  gap: "24px",
+  gap: "20px",
 };
 
-const headerText = { display: "flex", flexDirection: "column", gap: "8px" };
-const titleStyle = { fontSize: "36px" };
-const subtitleStyle = { color: "hsl(var(--text-dim))", fontSize: "16px" };
-
-const actionBtn = {
-  padding: "12px 24px",
-  borderRadius: "100px",
-  background: "hsla(var(--primary) / 0.1)",
-  color: "white",
-  border: "1px solid hsla(var(--primary) / 0.3)",
+const tagBadge = {
+  display: "inline-block",
+  fontSize: "12px",
   fontWeight: "700",
-  cursor: "pointer",
+  background: "rgba(79, 70, 229, 0.08)",
+  color: "#4F46E5",
+  padding: "4px 12px",
+  borderRadius: "9999px",
+  marginBottom: "10px",
 };
 
-const controlZone = {
-  padding: "24px",
-  border: "1px solid hsla(var(--border-glass))",
+const titleStyle = {
+  fontSize: "clamp(2rem, 3.5vw, 2.5rem)",
+  fontWeight: "800",
+  color: "#0F172A",
+  letterSpacing: "-0.03em",
+  lineHeight: "1.2",
+  marginBottom: "8px",
+};
+
+const subtitleStyle = {
+  fontSize: "15px",
+  color: "#64748B",
+  maxWidth: "600px",
+  lineHeight: "1.55",
+};
+
+const headerActions = {
+  display: "flex",
+  gap: "10px",
+};
+
+const controlCard = {
+  padding: "24px 26px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "16px",
+};
+
+const controlTitle = {
+  fontSize: "14px",
+  fontWeight: "700",
+  color: "#0F172A",
+  letterSpacing: "0.02em",
 };
 
 const inputRow = {
   display: "flex",
-  gap: "20px",
+  gap: "16px",
   alignItems: "flex-end",
   flexWrap: "wrap",
 };
 
 const inputGroup = {
   flex: 1,
-  minWidth: "200px",
+  minWidth: "220px",
   display: "flex",
   flexDirection: "column",
-  gap: "8px",
+  gap: "6px",
 };
 
 const labelStyle = {
   fontSize: "12px",
   fontWeight: "700",
+  color: "#64748B",
   textTransform: "uppercase",
-  color: "hsl(var(--text-muted))",
+  letterSpacing: "0.04em",
 };
 
 const inputStyle = {
-  padding: "12px 16px",
+  padding: "11px 16px",
   borderRadius: "12px",
-  background: "hsla(var(--bg-page) / 0.5)",
-  border: "1px solid hsla(var(--border-glass))",
-  color: "white",
+  background: "rgba(255, 255, 255, 0.85)",
+  border: "1px solid rgba(226, 232, 240, 0.85)",
+  color: "#0F172A",
+  fontSize: "14px",
   outline: "none",
-};
-
-const deployBtn = {
-  padding: "12px 32px",
-  borderRadius: "12px",
-  background: "hsl(var(--primary))",
-  color: "white",
-  fontWeight: "700",
-  border: "none",
-  cursor: "pointer",
-  boxShadow: "0 8px 16px -4px hsla(var(--primary-glow))",
 };
 
 const companiesGrid = {
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))",
-  gap: "24px",
+  gap: "22px",
+  alignItems: "start",
 };
 
 const companyCard = (expanded) => ({
-  padding: "24px",
+  padding: "22px 24px",
   display: "flex",
   flexDirection: "column",
-  gap: "20px",
-  border: "1px solid hsla(var(--border-glass))",
-  gridRow: expanded ? "span 2" : "auto",
+  gap: "16px",
+  background: "rgba(255, 255, 255, 0.8)",
 });
 
-const cardMain = {
+const cardTopRow = {
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
 };
 
-const companyNameStyle = { fontSize: "20px", fontWeight: "800" };
-const companyRole = { color: "hsl(var(--text-dim))", fontSize: "14px" };
+const companyIdentity = {
+  display: "flex",
+  alignItems: "center",
+  gap: "12px",
+};
 
-const readinessCircle = (val, color) => ({
-  width: "56px",
-  height: "56px",
-  borderRadius: "50%",
-  border: `3px solid ${color}`,
+const companyAvatar = {
+  width: "44px",
+  height: "44px",
+  borderRadius: "12px",
+  background: "linear-gradient(135deg, #EEF2FF 0%, #E0E7FF 100%)",
+  border: "1px solid rgba(199, 210, 254, 0.7)",
+  color: "#4F46E5",
+  fontSize: "18px",
+  fontWeight: "800",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
+};
+
+const companyNameStyle = {
+  fontSize: "17px",
+  fontWeight: "700",
+  color: "#0F172A",
+};
+
+const companyRole = {
+  fontSize: "13px",
+  color: "#64748B",
+};
+
+const readinessBadge = (color, bg, border) => ({
   fontSize: "14px",
   fontWeight: "800",
-  color: "white",
-  boxShadow: `0 0 15px -2px ${color}`,
+  padding: "6px 12px",
+  borderRadius: "9999px",
+  color: color,
+  background: bg,
+  border: `1px solid ${border}`,
 });
 
-const statusRow = {
+const progressBarBg = {
+  width: "100%",
+  height: "6px",
+  background: "rgba(226, 232, 240, 0.8)",
+  borderRadius: "9999px",
+  overflow: "hidden",
+};
+
+const progressBarFill = (pct, color) => ({
+  width: `${pct}%`,
+  height: "100%",
+  background: color,
+  borderRadius: "9999px",
+  transition: "width 0.8s cubic-bezier(0.16, 1, 0.3, 1)",
+});
+
+const statusMetaRow = {
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
 };
 
-const statusBadge = (color) => ({
-  fontSize: "11px",
-  fontWeight: "800",
-  textTransform: "uppercase",
-  padding: "4px 10px",
-  borderRadius: "100px",
-  background: `${color}15`,
-  color: color,
-  border: `1px solid ${color}30`,
-});
+const skillCountText = {
+  fontSize: "12px",
+  color: "#94A3B8",
+};
 
-const skillCount = { fontSize: "12px", color: "hsl(var(--text-muted))" };
-
-const cardActions = { display: "flex", gap: "10px" };
+const cardActionRow = {
+  display: "flex",
+  gap: "8px",
+  alignItems: "center",
+};
 
 const manageBtn = {
   flex: 1,
-  padding: "10px",
-  borderRadius: "100px",
-  background: "hsla(var(--text-main) / 0.05)",
-  color: "white",
-  border: "1px solid hsla(var(--border-glass))",
-  fontWeight: "700",
-  fontSize: "12px",
+  padding: "8px 14px",
+  borderRadius: "10px",
+  background: "rgba(241, 245, 249, 0.9)",
+  color: "#334155",
+  border: "1px solid rgba(226, 232, 240, 0.8)",
+  fontSize: "12.5px",
+  fontWeight: "600",
   cursor: "pointer",
+  transition: "all 0.2s ease",
 };
 
 const hideBtn = {
   ...manageBtn,
-  background: "hsl(var(--primary))",
-  border: "none",
+  background: "rgba(79, 70, 229, 0.08)",
+  color: "#4F46E5",
+  border: "1px solid rgba(199, 210, 254, 0.9)",
 };
 
-const delBtn = {
-  width: "38px",
-  height: "38px",
-  borderRadius: "50%",
-  background: "hsla(var(--danger) / 0.1)",
-  border: "none",
+const deleteIconBtn = {
+  width: "34px",
+  height: "34px",
+  borderRadius: "10px",
+  background: "rgba(254, 242, 242, 0.8)",
+  border: "1px solid rgba(254, 202, 202, 0.8)",
+  color: "#DC2626",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
   cursor: "pointer",
+  transition: "all 0.2s ease",
 };
 
-const expandedZone = {
+const expandedDrawer = {
   display: "flex",
   flexDirection: "column",
-  gap: "16px",
-  paddingTop: "20px",
-  borderTop: "1px solid hsla(var(--border-glass))",
+  gap: "12px",
+  paddingTop: "16px",
+  borderTop: "1px solid rgba(226, 232, 240, 0.8)",
 };
 
-const skillSelect = {
-  width: "100%",
-  padding: "10px",
-  borderRadius: "8px",
-  background: "hsla(var(--bg-page) / 0.8)",
-  color: "white",
-  border: "1px solid hsla(var(--border-glass))",
+const drawerTitle = {
+  fontSize: "12.5px",
+  fontWeight: "700",
+  color: "#64748B",
+  textTransform: "uppercase",
+  letterSpacing: "0.04em",
 };
 
 const skillTagCloud = {
   display: "flex",
   flexWrap: "wrap",
-  gap: "8px",
+  gap: "6px",
 };
 
-const skillTag = (learned) => ({
-  fontSize: "12px",
-  padding: "4px 10px",
-  borderRadius: "100px",
-  background: learned ? "hsla(var(--success) / 0.15)" : "hsla(var(--text-main) / 0.05)",
-  color: learned ? "hsl(var(--success))" : "hsl(var(--text-dim))",
-  border: `1px solid ${learned ? 'hsla(var(--success) / 0.3)' : 'hsla(var(--border-glass))'}`,
-  display: "flex",
+const tagLearned = {
+  display: "inline-flex",
   alignItems: "center",
   gap: "6px",
-});
-
-const remBtn = { cursor: "pointer", fontSize: "16px", fontWeight: "300" };
-
-const headerActions = {
-  display: "flex",
-  gap: "12px",
+  padding: "4px 10px",
+  background: "#ECFDF5",
+  color: "#059669",
+  border: "1px solid #A7F3D0",
+  borderRadius: "9999px",
+  fontSize: "12px",
+  fontWeight: "600",
 };
 
-const companyMeta = {
-  display: "flex",
-  gap: "16px",
+const tagUnlearned = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+  padding: "4px 10px",
+  background: "rgba(241, 245, 249, 0.9)",
+  color: "#475569",
+  border: "1px solid rgba(226, 232, 240, 0.9)",
+  borderRadius: "9999px",
+  fontSize: "12px",
+  fontWeight: "500",
+};
+
+const removeTagBtn = {
+  background: "none",
+  border: "none",
+  color: "#94A3B8",
+  cursor: "pointer",
   fontSize: "14px",
-  color: "hsl(var(--text-dim))",
-  marginTop: "8px",
+  lineHeight: 1,
+  padding: "0 2px",
 };
 
-const addSkillRow = {
+const addSkillInputRow = {
   display: "flex",
-  gap: "12px",
-  marginTop: "20px",
-  padding: "16px",
-  background: "hsla(var(--text-main) / 0.03)",
-  borderRadius: "12px",
+  gap: "8px",
+  marginTop: "4px",
 };
 
+const smallInput = {
+  flex: 1,
+  padding: "7px 12px",
+  borderRadius: "8px",
+  border: "1px solid rgba(226, 232, 240, 0.85)",
+  background: "rgba(255, 255, 255, 0.9)",
+  fontSize: "12.5px",
+  outline: "none",
+};
 
 const emptyState = {
   gridColumn: "1 / -1",
   textAlign: "center",
-  padding: "60px",
-  color: "hsl(var(--text-muted))",
-};
+  padding: "60px 20px",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+};

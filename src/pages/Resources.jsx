@@ -5,198 +5,275 @@ import { getResourcesForSkill } from "../utils/resources";
 export default function Resources() {
   const [skills] = useState(() => {
     const storedSkills = getData("skillTracker") || [];
-    return storedSkills.map(skill =>
-      typeof skill === 'string'
-        ? { name: skill, learned: false }
-        : skill
+    return storedSkills.map((skill) =>
+      typeof skill === "string" ? { name: skill, learned: false } : skill
     );
   });
   const [filter, setFilter] = useState("missing");
 
   const getFilteredSkills = () => {
     switch (filter) {
-      case "missing": return skills.filter(skill => !skill.learned);
-      case "learned": return skills.filter(skill => skill.learned);
-      default: return skills;
+      case "missing":
+        return skills.filter((skill) => !skill.learned);
+      case "learned":
+        return skills.filter((skill) => skill.learned);
+      default:
+        return skills;
     }
   };
 
   const filteredSkills = getFilteredSkills();
-  const skillsWithResources = filteredSkills.filter(skill => getResourcesForSkill(skill.name).length > 0);
+  const skillsWithResources = filteredSkills.filter(
+    (skill) => getResourcesForSkill(skill.name).length > 0
+  );
 
   return (
-    <div className="animate-fade-in container-full" style={resourcesLayout}>
+    <div className="animate-fade-in" style={containerLayout}>
+      {/* Header */}
       <header style={headerStyle}>
-        <h1 className="glow-text" style={titleStyle}>Learning Resources</h1>
-        <p style={subtitleStyle}>Curated materials to help you master missing skills and reach your career goals.</p>
+        <div style={tagBadge}>Curated Knowledge Base</div>
+        <h1 style={titleStyle}>Learning Resources & Roadmaps</h1>
+        <p style={subtitleStyle}>
+          Hand-picked courses, verified official documentation, and technical deep-dives mapped directly to your missing skills.
+        </p>
       </header>
 
-      {/* Filter Bar */}
+      {/* Filter Tabs */}
       <section style={controlBar}>
-         <div style={filterGroup}>
-           {["missing", "all", "learned"].map(f => (
-             <button 
-               key={f} 
-               onClick={() => setFilter(f)} 
-               style={filterBtn(filter === f)}
-             >
-               {f === "missing" ? "Missing Skills" : f.charAt(0).toUpperCase() + f.slice(1)}
-             </button>
-           ))}
-         </div>
+        <div style={filterGroup}>
+          {[
+            { id: "missing", label: `Missing Skills (${skills.filter((s) => !s.learned).length})` },
+            { id: "all", label: `All Skills (${skills.length})` },
+            { id: "learned", label: `Mastered (${skills.filter((s) => s.learned).length})` },
+          ].map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setFilter(f.id)}
+              style={filterBtn(filter === f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </section>
 
-      {/* Content Area */}
+      {/* Resource Sections per Skill */}
       <div style={contentArea}>
         {skillsWithResources.length === 0 ? (
           <div className="glass-card" style={emptyState}>
-             <div style={emptyIcon}>📚</div>
-             <h3 style={emptyTitle}>No resources found</h3>
-             <p style={emptyText}>Try adding more skills in the analyzer or check back later.</p>
+            <div style={{ fontSize: "40px", marginBottom: "10px" }}>📚</div>
+            <h3 style={{ fontSize: "17px", fontWeight: "700", color: "#0F172A", marginBottom: "4px" }}>
+              No learning modules found
+            </h3>
+            <p style={{ fontSize: "13.5px", color: "#64748B", maxWidth: "380px" }}>
+              {filter === "missing" && skills.filter((s) => !s.learned).length === 0
+                ? "You have mastered all your tracked skills! Add new skills in the analyzer."
+                : "Try adding more target skills or switch the filter tab above."}
+            </p>
           </div>
         ) : (
-          skillsWithResources.map(skill => (
-            <div key={skill.name} className="glass-card" style={skillSection}>
-              <div style={sectionHeader}>
-                <h3 style={sectionTitle}>{skill.name}</h3>
-                <div style={sectionLine}></div>
+          skillsWithResources.map((skill) => {
+            const resList = getResourcesForSkill(skill.name);
+            return (
+              <div key={skill.name} className="glass-card responsive-card-pad" style={skillSectionCard}>
+                <div style={sectionHeader}>
+                  <div style={skillTitleBadge}>
+                    <h3 style={sectionTitle}>{skill.name}</h3>
+                    <span style={skill.learned ? badgeMastered : badgeMissing}>
+                      {skill.learned ? "Mastered ✓" : "Pending Gap"}
+                    </span>
+                  </div>
+                  <div style={sectionLine}></div>
+                </div>
+
+                <div className="resources-responsive-grid">
+                  {resList.map((res, i) => (
+                    <a
+                      href={res.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      key={i}
+                      className="glass-card"
+                      style={resourceCard}
+                    >
+                      <div style={resTop}>
+                        <span style={typeBadge(res.type)}>{res.type}</span>
+                        <span style={providerText}>{res.provider}</span>
+                      </div>
+                      <h4 style={resTitle}>{res.title}</h4>
+                      <div style={resLink}>Access Module →</div>
+                    </a>
+                  ))}
+                </div>
               </div>
-              <div style={resourceGrid}>
-                {getResourcesForSkill(skill.name).map((res, i) => (
-                  <a href={res.url} target="_blank" rel="noreferrer" key={i} className="glass-card" style={resourceCard}>
-                    <div style={resTop}>
-                      <span style={typeBadge(res.type)}>{res.type}</span>
-                      <span style={provider}>{res.provider}</span>
-                    </div>
-                    <h4 style={resTitle}>{res.title}</h4>
-                    <div style={resLink}>Access Resource →</div>
-                  </a>
-                ))}
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 
-      {/* Info Footnote */}
-      <section style={infoGrid}>
+      {/* Info Footnotes */}
+      <section className="info-responsive-grid">
         <div className="glass-card" style={infoBlock}>
           <span style={infoIcon}>🎯</span>
-          <h5 style={infoTitle}>Curated Quality</h5>
-          <p style={infoText}>Every module is vetted for technical accuracy and depth.</p>
+          <h5 style={infoTitle}>Verified Quality</h5>
+          <p style={infoText}>Every link is curated from industry-standard platforms (MDN, freeCodeCamp, Coursera).</p>
         </div>
         <div className="glass-card" style={infoBlock}>
           <span style={infoIcon}>⚡</span>
-          <h5 style={infoTitle}>Accelerated Path</h5>
-          <p style={infoText}>Focused strictly on high-impact industry requirements.</p>
+          <h5 style={infoTitle}>Role Centric</h5>
+          <p style={infoText}>Modules focus strictly on what engineering hiring managers test in technical rounds.</p>
         </div>
         <div className="glass-card" style={infoBlock}>
           <span style={infoIcon}>🌐</span>
           <h5 style={infoTitle}>Free & Open</h5>
-          <p style={infoText}>Using the best available open knowledge repositories.</p>
+          <p style={infoText}>Prioritizes high-impact free documentation and open community courses.</p>
         </div>
       </section>
     </div>
   );
 }
 
-// Styles
-const resourcesLayout = {
+// Minimalist Light Glass Styling
+const containerLayout = {
   display: "flex",
   flexDirection: "column",
-  gap: "32px",
+  gap: "30px",
 };
 
-const headerStyle = { textAlign: "center", marginBottom: "12px" };
-const titleStyle = { fontSize: "36px" };
-const subtitleStyle = { color: "hsl(var(--text-dim))", fontSize: "16px" };
+const headerStyle = {
+  textAlign: "center",
+  maxWidth: "700px",
+  margin: "0 auto",
+};
+
+const tagBadge = {
+  display: "inline-block",
+  fontSize: "12px",
+  fontWeight: "700",
+  background: "rgba(79, 70, 229, 0.08)",
+  color: "#4F46E5",
+  padding: "4px 12px",
+  borderRadius: "9999px",
+  marginBottom: "10px",
+};
+
+const titleStyle = {
+  fontSize: "clamp(2rem, 3.5vw, 2.5rem)",
+  fontWeight: "800",
+  color: "#0F172A",
+  letterSpacing: "-0.03em",
+  lineHeight: "1.2",
+  marginBottom: "8px",
+};
+
+const subtitleStyle = {
+  fontSize: "15px",
+  color: "#64748B",
+  lineHeight: "1.6",
+};
 
 const controlBar = {
   display: "flex",
   justifyContent: "center",
-  marginBottom: "12px",
 };
 
 const filterGroup = {
   display: "flex",
-  gap: "8px",
+  gap: "6px",
   padding: "4px",
-  background: "hsla(var(--bg-glass))",
-  borderRadius: "100px",
-  border: "1px solid hsla(var(--border-glass))",
+  background: "rgba(255, 255, 255, 0.8)",
+  borderRadius: "9999px",
+  border: "1px solid rgba(226, 232, 240, 0.85)",
+  boxShadow: "0 4px 12px -2px rgba(15, 23, 42, 0.04)",
 };
 
 const filterBtn = (active) => ({
-  padding: "8px 20px",
-  borderRadius: "100px",
+  padding: "8px 18px",
+  borderRadius: "9999px",
   border: "none",
-  background: active ? "hsl(var(--primary))" : "transparent",
-  color: active ? "white" : "hsl(var(--text-dim))",
+  background: active ? "#4F46E5" : "transparent",
+  color: active ? "#FFFFFF" : "#64748B",
   fontSize: "13px",
-  fontWeight: "700",
+  fontWeight: "600",
   cursor: "pointer",
-  transition: "var(--transition-smooth)",
+  transition: "all 0.2s ease",
 });
 
 const contentArea = {
   display: "flex",
   flexDirection: "column",
-  gap: "48px",
+  gap: "28px",
 };
 
-const emptyState = {
-  padding: "80px",
-  textAlign: "center",
+const skillSectionCard = {
+  padding: "26px",
   display: "flex",
   flexDirection: "column",
-  alignItems: "center",
-  gap: "12px",
-};
-
-const emptyIcon = { fontSize: "48px" };
-const emptyTitle = { fontSize: "20px", fontWeight: "800" };
-const emptyText = { color: "hsl(var(--text-dim))", maxWidth: "400px" };
-
-const skillSection = {
-  padding: "32px",
-  background: "hsla(var(--bg-card) / 0.5)",
-  border: "1px solid hsla(var(--border-glass))",
+  gap: "20px",
+  background: "rgba(255, 255, 255, 0.78)",
 };
 
 const sectionHeader = {
   display: "flex",
   alignItems: "center",
-  gap: "24px",
-  marginBottom: "32px",
+  gap: "18px",
+};
+
+const skillTitleBadge = {
+  display: "flex",
+  alignItems: "center",
+  gap: "10px",
 };
 
 const sectionTitle = {
-  fontSize: "24px",
+  fontSize: "20px",
   fontWeight: "800",
-  whiteSpace: "nowrap",
+  color: "#0F172A",
+  letterSpacing: "-0.02em",
+};
+
+const badgeMastered = {
+  fontSize: "11px",
+  fontWeight: "700",
+  background: "#ECFDF5",
+  color: "#059669",
+  border: "1px solid #A7F3D0",
+  padding: "2px 8px",
+  borderRadius: "9999px",
+};
+
+const badgeMissing = {
+  fontSize: "11px",
+  fontWeight: "700",
+  background: "#FFFBEB",
+  color: "#D97706",
+  border: "1px solid #FDE68A",
+  padding: "2px 8px",
+  borderRadius: "9999px",
 };
 
 const sectionLine = {
   height: "1px",
   flex: 1,
-  background: "linear-gradient(90deg, hsla(var(--primary) / 0.3), transparent)",
+  background: "rgba(226, 232, 240, 0.9)",
 };
 
 const resourceGrid = {
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-  gap: "20px",
+  gap: "16px",
 };
 
 const resourceCard = {
-  padding: "20px",
+  padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
-  gap: "12px",
+  gap: "10px",
   textDecoration: "none",
   color: "inherit",
-  transition: "var(--transition-spring)",
-  ":hover": { transform: "translateY(-4px)" },
+  background: "rgba(255, 255, 255, 0.75)",
+  border: "1px solid rgba(226, 232, 240, 0.8)",
+  borderRadius: "14px",
 };
 
 const resTop = {
@@ -206,39 +283,80 @@ const resTop = {
 };
 
 const typeBadge = (type) => {
-  const color = type === 'Video' ? 'var(--danger)' : type === 'Course' ? 'var(--accent)' : 'var(--success)';
+  const isVideo = type === "Video";
+  const isCourse = type === "Course";
   return {
-    fontSize: "10px",
-    fontWeight: "800",
+    fontSize: "10.5px",
+    fontWeight: "700",
     textTransform: "uppercase",
-    padding: "4px 8px",
+    padding: "3px 8px",
     borderRadius: "6px",
-    background: `hsla(${color} / 0.1)`,
-    color: `hsl(${color})`,
-    border: `1px solid hsla(${color} / 0.2)`,
+    background: isVideo ? "#FEF2F2" : isCourse ? "#EEF2FF" : "#ECFDF5",
+    color: isVideo ? "#DC2626" : isCourse ? "#4F46E5" : "#059669",
+    border: `1px solid ${isVideo ? "#FECACA" : isCourse ? "#C7D2FE" : "#A7F3D0"}`,
   };
 };
 
-const provider = { fontSize: "11px", color: "hsl(var(--text-muted))", fontWeight: "700" };
-const resTitle = { fontSize: "16px", fontWeight: "700", lineHeight: "1.4" };
-const resLink = { marginTop: "auto", fontSize: "12px", fontWeight: "700", color: "hsl(var(--primary))" };
-
-const infoGrid = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))",
-  gap: "20px",
-  marginTop: "40px",
+const providerText = {
+  fontSize: "11.5px",
+  color: "#94A3B8",
+  fontWeight: "600",
 };
 
-const infoBlock = {
-  padding: "24px",
+const resTitle = {
+  fontSize: "15px",
+  fontWeight: "700",
+  color: "#0F172A",
+  lineHeight: "1.4",
+};
+
+const resLink = {
+  marginTop: "auto",
+  fontSize: "12.5px",
+  fontWeight: "700",
+  color: "#4F46E5",
+};
+
+const emptyState = {
+  padding: "60px 20px",
   textAlign: "center",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  gap: "8px",
 };
 
-const infoIcon = { fontSize: "24px", marginBottom: "8px" };
-const infoTitle = { fontSize: "14px", fontWeight: "800", textTransform: "uppercase" };
-const infoText = { fontSize: "13px", color: "hsl(var(--text-dim))" };
+const infoGrid = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+  gap: "16px",
+  marginTop: "16px",
+};
+
+const infoBlock = {
+  padding: "20px",
+  textAlign: "center",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: "6px",
+  background: "rgba(255, 255, 255, 0.75)",
+};
+
+const infoIcon = {
+  fontSize: "22px",
+  marginBottom: "4px",
+};
+
+const infoTitle = {
+  fontSize: "13px",
+  fontWeight: "800",
+  color: "#0F172A",
+  textTransform: "uppercase",
+  letterSpacing: "0.04em",
+};
+
+const infoText = {
+  fontSize: "12.5px",
+  color: "#64748B",
+  lineHeight: "1.5",
+};

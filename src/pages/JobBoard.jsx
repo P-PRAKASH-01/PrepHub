@@ -2,24 +2,31 @@ import { useState } from "react";
 import { searchJobs } from "../utils/jobApi";
 import { saveData, getData } from "../utils/storage";
 
+const POPULAR_ROLES = ["Software Engineer", "Frontend Developer", "Backend Intern", "Data Analyst", "AI Engineer"];
+
 export default function JobBoard() {
-  const [role, setRole] = useState("");
-  const [location, setLocation] = useState("");
+  const [role, setRole] = useState("Software Engineer");
+  const [location, setLocation] = useState("India");
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [searched, setSearched] = useState(false);
+  const [savedIds, setSavedIds] = useState(() => {
+    const saved = getData("savedJobs") || [];
+    return new Set(saved.map((j) => j.id));
+  });
 
-  const handleSearch = async () => {
-    if (!role.trim() && !location.trim()) return;
+  const handleSearch = async (overrideRole) => {
+    const targetRole = overrideRole !== undefined ? overrideRole : role;
+    if (!targetRole.trim() && !location.trim()) return;
     setLoading(true);
     setError(null);
     setSearched(true);
     try {
-      const results = await searchJobs({ role, location });
+      const results = await searchJobs({ role: targetRole, location });
       setJobs(results);
     } catch {
-      setError("Grid link failed. System re-routing...");
+      setError("Unable to reach job listings service right now. Please check your connection or search again.");
     } finally {
       setLoading(false);
     }
@@ -27,229 +34,407 @@ export default function JobBoard() {
 
   const handleSaveJob = (job) => {
     const saved = getData("savedJobs") || [];
-    const alreadySaved = saved.find((j) => j.id === job.id);
-    if (alreadySaved) return;
+    if (saved.find((j) => j.id === job.id)) return;
 
-    const updatedSaved = [
+    const updated = [
       ...saved,
       {
         id: job.id,
         title: job.title,
-        company: job.company.display_name,
-        location: job.location.display_name,
+        company: job.company?.display_name || "Company",
+        location: job.location?.display_name || "Remote",
         description: job.description,
         url: job.redirect_url,
       },
     ];
-    saveData("savedJobs", updatedSaved);
+    saveData("savedJobs", updated);
+    setSavedIds(new Set([...savedIds, job.id]));
   };
 
   return (
-    <div className="animate-fade-in container-full" style={boardLayout}>
+    <div className="animate-fade-in" style={containerLayout}>
+      {/* Header */}
       <header style={headerStyle}>
-        <h1 className="glow-text" style={titleStyle}>Job Board</h1>
-        <p style={subtitleStyle}>Explore global opportunities and accelerate your career path.</p>
+        <div style={tagBadge}>Live Job Integration</div>
+        <h1 style={titleStyle}>Opportunity Explorer</h1>
+        <p style={subtitleStyle}>
+          Discover verified internships, junior developer roles, and enterprise opportunities matched to your skill profile.
+        </p>
       </header>
 
-      {/* Search Bar */}
-      <section className="glass-card" style={searchNexus}>
-        <div className="search-nexus-responsive">
-          <div style={inputItem}>
-             <label style={labelStyle}>Target Role</label>
-             <input
-               style={inputStyle}
-               placeholder="e.g. Software Engineer"
-               value={role}
-               onChange={(e) => setRole(e.target.value)}
-               onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-             />
+      {/* Floating Glass Search Nexus */}
+      <section className="glass-card responsive-card-pad" style={searchCard}>
+        <div className="job-search-box">
+          <div style={inputGroup}>
+            <label style={labelStyle}>Target Role</label>
+            <input
+              style={inputStyle}
+              placeholder="e.g. Frontend Developer, SDE Intern"
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+            />
           </div>
-          <div className="divider" style={divider}></div>
-          <div style={inputItem}>
-             <label style={labelStyle}>Location</label>
-             <input
-               style={inputStyle}
-               placeholder="e.g. Remote / New York"
-               value={location}
-               onChange={(e) => setLocation(e.target.value)}
-               onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-             />
+
+          <div className="job-search-divider"></div>
+
+          <div style={inputGroup}>
+            <label style={labelStyle}>Location / Scope</label>
+            <input
+              style={inputStyle}
+              placeholder="e.g. Bangalore, Remote, India"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+            />
           </div>
-          <button onClick={handleSearch} style={searchBtn}>
-            {loading ? "Searching..." : "Find Jobs"}
+
+          <button onClick={() => handleSearch()} disabled={loading} className="btn-primary" style={{ padding: "14px 28px", height: "48px", borderRadius: "9999px" }}>
+            {loading ? "Searching..." : "Search Opportunities"}
           </button>
+        </div>
+
+        {/* Quick Suggestion Pills */}
+        <div style={suggestionsRow}>
+          <span style={suggestLabel}>Popular Queries:</span>
+          {POPULAR_ROLES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => {
+                setRole(r);
+                handleSearch(r);
+              }}
+              style={suggestPill(role === r)}
+            >
+              {r}
+            </button>
+          ))}
         </div>
       </section>
 
-      {/* Results Engine */}
+      {/* Job Listings Engine */}
       <div style={resultsGrid}>
         {error && <div style={errorMsg}>{error}</div>}
-        
+
         {!searched && !loading && (
-          <div style={emptyNexus}>Enter search parameters to initiate data retrieval.</div>
+          <div className="glass-card" style={emptyState}>
+            <div style={{ fontSize: "40px", marginBottom: "10px" }}>💼</div>
+            <h3 style={{ fontSize: "17px", fontWeight: "700", color: "#0F172A", marginBottom: "4px" }}>
+              Find your next career opportunity
+            </h3>
+            <p style={{ fontSize: "13.5px", color: "#64748B", maxWidth: "380px" }}>
+              Choose a role above or click one of the popular queries to fetch real-time listings.
+            </p>
+          </div>
         )}
 
         {searched && !loading && jobs.length === 0 && !error && (
-          <div style={emptyNexus}>No matches found in the current sector. Try broadening scope.</div>
+          <div className="glass-card" style={emptyState}>
+            <div style={{ fontSize: "40px", marginBottom: "10px" }}>🔍</div>
+            <h3 style={{ fontSize: "17px", fontWeight: "700", color: "#0F172A", marginBottom: "4px" }}>
+              No listings matched your criteria
+            </h3>
+            <p style={{ fontSize: "13.5px", color: "#64748B" }}>
+              Try a broader role name or wider geographic scope.
+            </p>
+          </div>
         )}
 
-        {jobs.map((job) => (
-          <div key={job.id} className="glass-card animate-fade-in" style={jobCard}>
-            <div style={cardHeader}>
-               <div style={companyInfo}>
-                  <h3 style={jobTitle}>{job.title}</h3>
-                  <p style={companyName}>{job.company.display_name}</p>
-               </div>
-               <span style={locBadge}>{job.location.display_name}</span>
-            </div>
+        {jobs.map((job) => {
+          const isSaved = savedIds.has(job.id);
+          const compName = job.company?.display_name || "Employer";
+          const locName = job.location?.display_name || "Location not specified";
 
-            <p style={jobDesc}>{job.description.slice(0, 180)}...</p>
+          return (
+            <div key={job.id} className="glass-card" style={jobCard}>
+              <div style={jobTopRow}>
+                <div style={jobTitleGroup}>
+                  <div style={companyAvatar}>{compName.charAt(0).toUpperCase()}</div>
+                  <div>
+                    <h3 style={jobTitle}>{job.title}</h3>
+                    <p style={companyNameText}>{compName}</p>
+                  </div>
+                </div>
+                <span style={locationBadge}>📍 {locName}</span>
+              </div>
 
-            <div style={tagCloud}>
-              {["Full-time", "Remote Ready", "Level: Entry"].map(tag => (
-                <span key={tag} style={tagStyle}>{tag}</span>
-              ))}
-            </div>
+              <p style={jobDescription}>
+                {job.description ? job.description.slice(0, 220) : "No description provided."}...
+              </p>
 
-            <div style={cardActions}>
-              <button onClick={() => handleSaveJob(job)} style={trackerBtn}>
-                Add to Tracker
-              </button>
-              <a href={job.redirect_url} target="_blank" rel="noreferrer" style={applyBtn}>
-                Initiate Application
-              </a>
+              <div style={jobTagRow}>
+                <span style={jobTag}>Full-time / Internship</span>
+                <span style={jobTag}>Direct Hiring</span>
+                <span style={jobTag}>Verified Listing</span>
+              </div>
+
+              <div style={cardFooter}>
+                <button
+                  onClick={() => handleSaveJob(job)}
+                  disabled={isSaved}
+                  style={isSaved ? savedBtn : saveBtn}
+                >
+                  {isSaved ? "✓ Saved to Tracker" : "+ Save Opportunity"}
+                </button>
+                <a
+                  href={job.redirect_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-primary"
+                  style={{ textDecoration: "none", padding: "10px 20px", fontSize: "13px" }}
+                >
+                  Apply on Adzuna →
+                </a>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
 }
 
-// Styles
-const boardLayout = {
+// Minimalist Light Glass Styling
+const containerLayout = {
   display: "flex",
   flexDirection: "column",
-  gap: "32px",
+  gap: "28px",
 };
 
-const headerStyle = { textAlign: "center", marginBottom: "8px" };
-const titleStyle = { fontSize: "36px" };
-const subtitleStyle = { color: "hsl(var(--text-dim))", fontSize: "16px" };
-
-const searchNexus = {
-  padding: "8px",
-  borderRadius: "100px",
-  border: "1px solid hsla(var(--border-glass))",
+const headerStyle = {
+  textAlign: "center",
+  maxWidth: "700px",
+  margin: "0 auto",
 };
 
-const inputItem = { flex: 1, display: "flex", flexDirection: "column", gap: "2px" };
+const tagBadge = {
+  display: "inline-block",
+  fontSize: "12px",
+  fontWeight: "700",
+  background: "rgba(79, 70, 229, 0.08)",
+  color: "#4F46E5",
+  padding: "4px 12px",
+  borderRadius: "9999px",
+  marginBottom: "10px",
+};
+
+const titleStyle = {
+  fontSize: "clamp(2rem, 3.5vw, 2.5rem)",
+  fontWeight: "800",
+  color: "#0F172A",
+  letterSpacing: "-0.03em",
+  lineHeight: "1.2",
+  marginBottom: "8px",
+};
+
+const subtitleStyle = {
+  fontSize: "15px",
+  color: "#64748B",
+  lineHeight: "1.6",
+};
+
+const searchCard = {
+  padding: "20px 24px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "16px",
+};
+
+const searchRow = {
+  display: "flex",
+  alignItems: "center",
+  gap: "16px",
+  flexWrap: "wrap",
+};
+
+const inputGroup = {
+  flex: 1,
+  minWidth: "220px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4px",
+};
 
 const labelStyle = {
-  fontSize: "10px",
-  fontWeight: "800",
-  color: "hsl(var(--primary))",
+  fontSize: "11px",
+  fontWeight: "700",
+  color: "#64748B",
   textTransform: "uppercase",
   letterSpacing: "0.05em",
 };
 
 const inputStyle = {
-  background: "none",
   border: "none",
-  color: "white",
-  fontSize: "14px",
+  background: "none",
+  color: "#0F172A",
+  fontSize: "14.5px",
+  fontWeight: "500",
   outline: "none",
   padding: "4px 0",
 };
 
-const divider = { width: "1px", height: "30px", background: "hsla(var(--border-glass))", margin: "0 20px" };
-
-const searchBtn = {
-  padding: "16px 32px",
-  borderRadius: "100px",
-  background: "hsl(var(--primary))",
-  color: "white",
-  fontWeight: "800",
-  border: "none",
-  cursor: "pointer",
-  fontSize: "14px",
-  transition: "var(--transition-spring)",
+const divider = {
+  width: "1px",
+  height: "36px",
+  background: "rgba(226, 232, 240, 0.9)",
 };
+
+const suggestionsRow = {
+  display: "flex",
+  alignItems: "center",
+  gap: "8px",
+  flexWrap: "wrap",
+  paddingTop: "12px",
+  borderTop: "1px solid rgba(226, 232, 240, 0.7)",
+};
+
+const suggestLabel = {
+  fontSize: "12px",
+  color: "#94A3B8",
+};
+
+const suggestPill = (active) => ({
+  background: active ? "rgba(79, 70, 229, 0.1)" : "rgba(241, 245, 249, 0.85)",
+  border: "1px solid",
+  borderColor: active ? "#4F46E5" : "rgba(226, 232, 240, 0.9)",
+  color: active ? "#4F46E5" : "#475569",
+  borderRadius: "9999px",
+  padding: "4px 12px",
+  fontSize: "12px",
+  fontWeight: active ? "700" : "500",
+  cursor: "pointer",
+  transition: "all 0.2s ease",
+});
 
 const resultsGrid = {
   display: "flex",
   flexDirection: "column",
-  gap: "20px",
-  marginBottom: "60px",
+  gap: "16px",
 };
 
 const jobCard = {
-  padding: "32px",
+  padding: "24px",
   display: "flex",
   flexDirection: "column",
-  gap: "24px",
-  border: "1px solid hsla(var(--border-glass))",
+  gap: "16px",
+  background: "rgba(255, 255, 255, 0.8)",
 };
 
-const cardHeader = {
+const jobTopRow = {
   display: "flex",
   justifyContent: "space-between",
   alignItems: "flex-start",
+  gap: "14px",
 };
 
-const companyInfo = { display: "flex", flexDirection: "column", gap: "4px" };
-const jobTitle = { fontSize: "22px", fontWeight: "800" };
-const companyName = { color: "hsl(var(--accent))", fontWeight: "700", fontSize: "14px" };
-
-const locBadge = {
-  fontSize: "11px",
-  background: "hsla(var(--text-main) / 0.05)",
-  color: "hsl(var(--text-muted))",
-  padding: "6px 14px",
-  borderRadius: "100px",
-  border: "1px solid hsla(var(--border-glass))",
+const jobTitleGroup = {
+  display: "flex",
+  gap: "14px",
+  alignItems: "center",
 };
 
-const jobDesc = {
-  fontSize: "15px",
-  lineHeight: "1.6",
-  color: "hsl(var(--text-dim))",
-};
-
-const tagCloud = { display: "flex", gap: "8px" };
-const tagStyle = {
-  fontSize: "11px",
-  color: "hsl(var(--text-muted))",
-  background: "hsla(var(--bg-glass))",
-  padding: "4px 10px",
-  borderRadius: "4px",
-  border: "1px solid hsla(var(--border-glass))",
-};
-
-const cardActions = { display: "flex", gap: "12px", marginTop: "8px" };
-
-const trackerBtn = {
-  padding: "12px 24px",
-  borderRadius: "100px",
-  background: "hsla(var(--text-main) / 0.05)",
-  color: "white",
-  border: "1px solid hsla(var(--border-glass))",
-  fontWeight: "700",
-  fontSize: "13px",
-  cursor: "pointer",
-};
-
-const applyBtn = {
-  padding: "12px 24px",
-  borderRadius: "100px",
-  background: "hsl(var(--primary))",
-  color: "white",
+const companyAvatar = {
+  width: "44px",
+  height: "44px",
+  borderRadius: "12px",
+  background: "linear-gradient(135deg, #EEF2FF 0%, #E0E7FF 100%)",
+  border: "1px solid rgba(199, 210, 254, 0.7)",
+  color: "#4F46E5",
+  fontSize: "18px",
   fontWeight: "800",
-  border: "none",
-  textDecoration: "none",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+};
+
+const jobTitle = {
+  fontSize: "17px",
+  fontWeight: "700",
+  color: "#0F172A",
+};
+
+const companyNameText = {
   fontSize: "13px",
+  color: "#4F46E5",
+  fontWeight: "600",
+};
+
+const locationBadge = {
+  fontSize: "12px",
+  fontWeight: "500",
+  color: "#64748B",
+  background: "rgba(241, 245, 249, 0.9)",
+  padding: "4px 12px",
+  borderRadius: "9999px",
+  border: "1px solid rgba(226, 232, 240, 0.8)",
+  whiteSpace: "nowrap",
+};
+
+const jobDescription = {
+  fontSize: "14px",
+  color: "#475569",
+  lineHeight: "1.6",
+};
+
+const jobTagRow = {
+  display: "flex",
+  gap: "8px",
+  flexWrap: "wrap",
+};
+
+const jobTag = {
+  fontSize: "11.5px",
+  fontWeight: "500",
+  color: "#64748B",
+  background: "rgba(241, 245, 249, 0.8)",
+  padding: "3px 10px",
+  borderRadius: "6px",
+  border: "1px solid rgba(226, 232, 240, 0.8)",
+};
+
+const cardFooter = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  paddingTop: "14px",
+  borderTop: "1px solid rgba(226, 232, 240, 0.7)",
+};
+
+const saveBtn = {
+  padding: "8px 16px",
+  borderRadius: "9999px",
+  background: "rgba(241, 245, 249, 0.9)",
+  border: "1px solid rgba(226, 232, 240, 0.9)",
+  color: "#334155",
+  fontSize: "12.5px",
+  fontWeight: "600",
+  cursor: "pointer",
+  transition: "all 0.2s ease",
+};
+
+const savedBtn = {
+  ...saveBtn,
+  background: "#ECFDF5",
+  color: "#059669",
+  border: "1px solid #A7F3D0",
+  cursor: "default",
+};
+
+const emptyState = {
+  textAlign: "center",
+  padding: "60px 20px",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+};
+
+const errorMsg = {
+  background: "#FEF2F2",
+  color: "#DC2626",
+  padding: "14px 20px",
+  borderRadius: "12px",
+  border: "1px solid #FECACA",
+  fontSize: "13.5px",
   textAlign: "center",
 };
-
-const errorMsg = { color: "hsl(var(--danger))", textAlign: "center", padding: "20px" };
-const emptyNexus = { color: "hsl(var(--text-muted))", textAlign: "center", padding: "80px" };

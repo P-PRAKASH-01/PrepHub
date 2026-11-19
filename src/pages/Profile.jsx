@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useNavigate } from "react-router-dom";
+import { getData } from "../utils/storage";
 
 export default function Profile() {
   const { user, logout } = useAuth();
@@ -8,6 +9,12 @@ export default function Profile() {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstallable, setIsInstallable] = useState(false);
   const [imgError, setImgError] = useState(false);
+
+  // Fetch actual metrics
+  const skills = getData("skillTracker") || [];
+  const learnedCount = skills.filter((s) => (typeof s === "string" ? false : s.learned)).length;
+  const companies = Object.keys(getData("companyTrackers") || {}).length;
+  const savedJobs = (getData("savedJobs") || []).length;
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e) => {
@@ -21,12 +28,12 @@ export default function Profile() {
       setDeferredPrompt(null);
     };
 
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.addEventListener("appinstalled", handleAppInstalled);
 
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
 
@@ -45,47 +52,65 @@ export default function Profile() {
 
   if (!user) return null;
 
-  const fallbackAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(user?.displayName || "User")}&background=0D1117&color=fff`;
+  const fallbackAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+    user?.displayName || "User"
+  )}&background=4F46E5&color=fff&bold=true`;
 
   return (
-    <div className="animate-fade-in container-full" style={profileWrapper}>
+    <div className="animate-fade-in" style={containerLayout}>
+      {/* Header */}
       <header style={headerStyle}>
-        <h1 className="glow-text" style={titleStyle}>User Profile</h1>
-        <p style={subtitleStyle}>Manage your account settings and application preferences.</p>
+        <div style={tagBadge}>Scholar Account</div>
+        <h1 style={titleStyle}>Profile & Preferences</h1>
+        <p style={subtitleStyle}>
+          Manage your credentials, verify synchronization status, and install the desktop progressive web app.
+        </p>
       </header>
 
-      <div className="glass-card" style={dossierCard}>
+      {/* Main Dossier Card */}
+      <div className="glass-card responsive-card-pad" style={dossierCard}>
+        {/* Profile Hero Row */}
         <div style={profileHero}>
-           <div style={avatarWrapper}>
-             <img 
-               src={!imgError && user.photoURL ? user.photoURL : fallbackAvatar} 
-               alt="profile" 
-               style={avatarImg} 
-               onError={() => setImgError(true)}
-             />
-             <div style={statusDot}></div>
-           </div>
-           <div style={heroMeta}>
-             <h2 style={userName}>{user.displayName || "Scholar"}</h2>
-             <p style={userEmail}>{user.email}</p>
-             <span style={roleBadge}>Verified User</span>
-           </div>
-        </div>
-
-        <div className="profile-stats-grid" style={dossierGrid}>
-          <div style={statBox}>
-            <span style={statLabel}>Status</span>
-            <span style={statValue}>ACTIVE</span>
+          <div style={avatarWrapper}>
+            <img
+              src={!imgError && user.photoURL ? user.photoURL : fallbackAvatar}
+              alt="profile"
+              style={avatarImg}
+              onError={() => setImgError(true)}
+            />
+            <div style={statusDot}></div>
           </div>
-          <div style={statBox}>
-            <span style={statLabel}>Auth System</span>
-            <span style={statValue}>Standard</span>
+          <div style={heroMeta}>
+            <h2 style={userName}>{user.displayName || "Scholar"}</h2>
+            <p style={userEmail}>{user.email}</p>
+            <span style={roleBadge}>Verified Candidate</span>
           </div>
         </div>
 
+        {/* Real Dynamic Stats Grid */}
+        <div className="profile-stats-responsive">
+          <div style={statBox}>
+            <span style={statLabel}>Mastered Skills</span>
+            <span style={statValue}>{learnedCount} / {skills.length}</span>
+          </div>
+          <div style={statBox}>
+            <span style={statLabel}>Target Companies</span>
+            <span style={statValue}>{companies}</span>
+          </div>
+          <div style={statBox}>
+            <span style={statLabel}>Saved Jobs</span>
+            <span style={statValue}>{savedJobs}</span>
+          </div>
+          <div style={statBox}>
+            <span style={statLabel}>Account Status</span>
+            <span style={{ ...statValue, color: "#059669" }}>Active ✓</span>
+          </div>
+        </div>
+
+        {/* Action Zone */}
         <div style={actionZone}>
           {isInstallable && (
-            <button onClick={handleInstall} style={installBtn}>
+            <button onClick={handleInstall} className="btn-primary" style={{ flex: 1, padding: "12px 20px" }}>
               📲 Install Desktop App
             </button>
           )}
@@ -96,152 +121,179 @@ export default function Profile() {
       </div>
 
       <footer style={profileFooter}>
-        <p style={footerText}>PrepHub v1.0 • Secure Connection</p>
+        <p style={footerText}>PrepHub v2.0 • Light Glassmorphism Architecture</p>
       </footer>
     </div>
   );
 }
 
-// Styles
-const profileWrapper = {
-  maxWidth: "600px",
+// Minimalist Light Glass Styling
+const containerLayout = {
+  maxWidth: "620px",
   margin: "0 auto",
   display: "flex",
   flexDirection: "column",
-  gap: "32px",
+  gap: "28px",
 };
 
-const headerStyle = { textAlign: "center" };
-const titleStyle = { fontSize: "32px", marginBottom: "8px" };
-const subtitleStyle = { color: "hsl(var(--text-dim))", fontSize: "14px" };
+const headerStyle = {
+  textAlign: "center",
+};
+
+const tagBadge = {
+  display: "inline-block",
+  fontSize: "12px",
+  fontWeight: "700",
+  background: "rgba(79, 70, 229, 0.08)",
+  color: "#4F46E5",
+  padding: "4px 12px",
+  borderRadius: "9999px",
+  marginBottom: "10px",
+};
+
+const titleStyle = {
+  fontSize: "clamp(2rem, 3.5vw, 2.4rem)",
+  fontWeight: "800",
+  color: "#0F172A",
+  letterSpacing: "-0.03em",
+  lineHeight: "1.2",
+  marginBottom: "8px",
+};
+
+const subtitleStyle = {
+  fontSize: "14.5px",
+  color: "#64748B",
+  lineHeight: "1.55",
+};
 
 const dossierCard = {
-  padding: "40px",
+  padding: "36px",
   display: "flex",
   flexDirection: "column",
-  gap: "32px",
-  border: "1px solid hsla(var(--border-glass))",
+  gap: "28px",
+  background: "rgba(255, 255, 255, 0.82)",
 };
 
 const profileHero = {
   display: "flex",
   alignItems: "center",
-  gap: "24px",
-  paddingBottom: "32px",
-  borderBottom: "1px solid hsla(var(--border-glass))",
+  gap: "20px",
+  paddingBottom: "24px",
+  borderBottom: "1px solid rgba(226, 232, 240, 0.8)",
 };
 
 const avatarWrapper = {
   position: "relative",
-  width: "96px",
-  height: "96px",
+  width: "80px",
+  height: "80px",
+  flexShrink: 0,
 };
 
 const avatarImg = {
   width: "100%",
   height: "100%",
-  borderRadius: "24px",
+  borderRadius: "20px",
   objectFit: "cover",
-  border: "2px solid hsl(var(--primary))",
-  boxShadow: "0 0 20px -5px hsla(var(--primary-glow))",
+  border: "2px solid #FFFFFF",
+  boxShadow: "0 8px 20px -4px rgba(79, 70, 229, 0.25), 0 0 0 1px rgba(199, 210, 254, 0.8)",
 };
 
 const statusDot = {
   position: "absolute",
-  bottom: "-4px",
-  right: "-4px",
-  width: "16px",
-  height: "16px",
+  bottom: "-3px",
+  right: "-3px",
+  width: "14px",
+  height: "14px",
   borderRadius: "50%",
-  background: "hsl(var(--success))",
-  border: "3px solid hsl(var(--bg-page))",
-  boxShadow: "0 0 10px hsla(var(--success) / 0.5)",
+  background: "#10B981",
+  border: "2px solid #FFFFFF",
+  boxShadow: "0 0 8px rgba(16, 185, 129, 0.5)",
 };
 
-const heroMeta = { display: "flex", flexDirection: "column", gap: "4px" };
-const userName = { fontSize: "24px", fontWeight: "800" };
-const userEmail = { fontSize: "14px", color: "hsl(var(--text-dim))" };
-const roleBadge = {
-  marginTop: "8px",
-  fontSize: "10px",
+const heroMeta = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "4px",
+};
+
+const userName = {
+  fontSize: "22px",
   fontWeight: "800",
-  textTransform: "uppercase",
-  letterSpacing: "0.1em",
-  padding: "4px 10px",
-  background: "hsla(var(--primary) / 0.1)",
-  color: "hsl(var(--primary))",
-  borderRadius: "100px",
-  border: "1px solid hsla(var(--primary) / 0.2)",
-  width: "fit-content",
+  color: "#0F172A",
+  letterSpacing: "-0.02em",
 };
 
-const dossierGrid = {
+const userEmail = {
+  fontSize: "13.5px",
+  color: "#64748B",
+};
+
+const roleBadge = {
+  alignSelf: "flex-start",
+  fontSize: "11px",
+  fontWeight: "700",
+  background: "#ECFDF5",
+  color: "#059669",
+  border: "1px solid #A7F3D0",
+  padding: "2px 8px",
+  borderRadius: "9999px",
+  marginTop: "4px",
+};
+
+const statsGrid = {
   display: "grid",
   gridTemplateColumns: "1fr 1fr",
-  gap: "16px",
+  gap: "14px",
 };
 
 const statBox = {
   padding: "16px",
-  borderRadius: "16px",
-  background: "hsla(var(--text-main) / 0.03)",
-  border: "1px solid hsla(var(--border-glass))",
+  borderRadius: "14px",
+  background: "rgba(248, 250, 252, 0.8)",
+  border: "1px solid rgba(226, 232, 240, 0.8)",
   display: "flex",
   flexDirection: "column",
   gap: "4px",
 };
 
 const statLabel = {
-  fontSize: "10px",
-  fontWeight: "800",
-  color: "hsl(var(--text-muted))",
+  fontSize: "11.5px",
+  fontWeight: "700",
+  color: "#64748B",
   textTransform: "uppercase",
+  letterSpacing: "0.04em",
 };
 
 const statValue = {
-  fontSize: "14px",
-  fontWeight: "700",
-  color: "white",
+  fontSize: "18px",
+  fontWeight: "800",
+  color: "#0F172A",
 };
 
 const actionZone = {
   display: "flex",
-  flexDirection: "column",
   gap: "12px",
-};
-
-const installBtn = {
-  padding: "16px",
-  borderRadius: "16px",
-  background: "hsl(var(--primary))",
-  color: "white",
-  fontWeight: "800",
-  fontSize: "14px",
-  border: "none",
-  cursor: "pointer",
-  display: "flex",
   alignItems: "center",
-  justifyContent: "center",
-  gap: "12px",
-  transition: "var(--transition-spring)",
-  boxShadow: "0 8px 16px -4px hsla(var(--primary-glow))",
 };
 
 const logoutBtn = {
-  padding: "16px",
-  borderRadius: "16px",
-  background: "hsla(var(--danger) / 0.1)",
-  color: "hsl(var(--danger))",
-  fontWeight: "800",
+  flex: 1,
+  padding: "12px 20px",
+  borderRadius: "9999px",
+  background: "#FEF2F2",
+  color: "#DC2626",
+  border: "1px solid #FECACA",
+  fontWeight: "700",
   fontSize: "14px",
-  border: "1px solid hsla(var(--danger) / 0.2)",
   cursor: "pointer",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: "12px",
-  transition: "var(--transition-smooth)",
+  transition: "all 0.2s ease",
 };
 
-const profileFooter = { textAlign: "center", marginTop: "12px" };
-const footerText = { fontSize: "11px", color: "hsl(var(--text-muted))", letterSpacing: "0.05em" };
+const profileFooter = {
+  textAlign: "center",
+};
+
+const footerText = {
+  fontSize: "12px",
+  color: "#94A3B8",
+};
