@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
+
 /**
- * Shared HTTP security, validation, and safe logging helpers for Vercel
- * serverless functions. Zero external dependencies.
+ * Shared HTTP security, validation, resilience, and safe logging helpers for
+ * Vercel serverless functions. Zero external dependencies.
  */
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -18,6 +20,8 @@ const DEV_ALLOWED_ORIGINS = [
 
 const SENSITIVE_KEY_PATTERN =
   /token|secret|key|password|authorization|cookie|credential/i;
+
+const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 export function getAllowedOrigins(env = process.env) {
   const configured = (env.ALLOWED_ORIGINS || "")
@@ -44,12 +48,24 @@ export function setSecurityHeaders(res) {
 }
 
 /**
+ * Returns a validated request ID from the incoming X-Request-Id header or
+ * generates a new UUIDv4. Always sets X-Request-Id on the response.
+ */
+export function getOrCreateRequestId(req, res) {
+  const incoming = req.headers?.["x-request-id"];
+  const requestId =
+    typeof incoming === "string" && SAFE_REQUEST_ID_PATTERN.test(incoming.trim())
+      ? incoming.trim()
+      : crypto.randomUUID();
+
+  if (res && typeof res.setHeader === "function") {
+    res.setHeader("X-Request-Id", requestId);
+  }
+  return requestId;
+}
+
+/**
  * Validates the Origin header as defense-in-depth (NOT authentication).
- * - If no Origin header is present, allows the request to proceed to
- *   mandatory Firebase ID token verification.
- * - If an Origin header is present and matches either the allowed list
- *   or the request's own Host header, sets CORS headers and allows it.
- * - Otherwise rejects with 403 Forbidden.
  */
 export function applyOriginGuard(req, res, env = process.env) {
   const origin = req.headers?.origin;
@@ -76,7 +92,11 @@ export function applyOriginGuard(req, res, env = process.env) {
   res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, X-Request-Id"
+  );
+  res.setHeader("Access-Control-Expose-Headers", "X-Request-Id, Retry-After");
   res.setHeader("Access-Control-Max-Age", "600");
   return { allowed: true };
 }
@@ -105,7 +125,6 @@ export function isJsonContentType(req) {
 
 /**
  * Reads and parses a JSON request body while enforcing a strict raw byte limit.
- * Supports pre-parsed req.body (as provided by Vercel) and raw Node streams.
  */
 export async function readJsonBody(req, maxBytes = 32 * 1024) {
   const contentLengthHeader = req.headers?.["content-length"];
@@ -179,15 +198,113 @@ export async function readJsonBody(req, maxBytes = 32 * 1024) {
   }
 }
 
+/**
+ * Safely parses an upstream JSON response while enforcing a maximum byte size.
+ */
+export async function readUpstreamJsonWithLimit(response, maxBytes = 256 * 1024) {
+  const cl = response.headers?.get?.("content-length");
+  if (cl) {
+    const contentLength = Number(cl);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      const err = new Error("Upstream response exceeded maximum allowed size.");
+      err.name = "ResponseTooLargeError";
+      throw err;
+    }
+  }
+
+  if (typeof response.text === "function") {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      const err = new Error("Upstream response exceeded maximum allowed size.");
+      err.name = "ResponseTooLargeError";
+      throw err;
+    }
+    return JSON.parse(text);
+  }
+
+  if (typeof response.json === "function") {
+    const data = await response.json();
+    const serializedBytes = Buffer.byteLength(JSON.stringify(data), "utf8");
+    if (serializedBytes > maxBytes) {
+      const err = new Error("Upstream response exceeded maximum allowed size.");
+      err.name = "ResponseTooLargeError";
+      throw err;
+    }
+    return data;
+  }
+
+  throw new Error("Unsupported upstream response body.");
+}
+
+/**
+ * Performs a bounded retry only for safe/idempotent operations and transient
+ * upstream statuses (502, 503, 504) or transient network errors.
+ */
+export async function fetchWithBoundedRetry(
+  url,
+  init,
+  {
+    fetchImpl = fetch,
+    maxRetries = 1,
+    baseDelayMs = 200,
+    retryableStatuses = [502, 503, 504],
+  } = {}
+) {
+  let attempt = 0;
+
+  while (true) {
+    try {
+      const response = await fetchImpl(url, init);
+      if (
+        attempt < maxRetries &&
+        retryableStatuses.includes(response.status)
+      ) {
+        attempt++;
+        if (baseDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt));
+        }
+        continue;
+      }
+      return response;
+    } catch (err) {
+      const isTimeout =
+        err?.name === "TimeoutError" || err?.name === "AbortError";
+      if (attempt < maxRetries && !isTimeout) {
+        attempt++;
+        if (baseDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt));
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+/**
+ * Extracts client IP with Vercel edge-proxy precedence:
+ * 1. x-vercel-forwarded-for (set by Vercel Edge Network)
+ * 2. x-real-ip
+ * 3. x-forwarded-for (first hop)
+ * 4. socket remoteAddress
+ */
 export function getClientIp(req) {
-  const xff = req.headers?.["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) {
-    return xff.split(",")[0].trim();
+  const headers = req.headers || {};
+  const candidates = [
+    headers["x-vercel-forwarded-for"],
+    headers["x-real-ip"],
+    headers["x-forwarded-for"],
+  ];
+
+  for (const raw of candidates) {
+    if (typeof raw === "string" && raw.trim()) {
+      const first = raw.split(",")[0].trim();
+      if (first && first.length <= 64) {
+        return first;
+      }
+    }
   }
-  const realIp = req.headers?.["x-real-ip"];
-  if (typeof realIp === "string" && realIp.trim()) {
-    return realIp.trim();
-  }
+
   return req.socket?.remoteAddress || "unknown";
 }
 

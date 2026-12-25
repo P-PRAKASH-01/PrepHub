@@ -57,22 +57,36 @@ export default function JDAnalyzer() {
   };
 
   const analyzeRequestIdRef = useRef(0);
+  const analyzeAbortRef = useRef(null);
 
   const handleAnalyze = async () => {
-    if (!jdText.trim()) return;
+    if (!jdText.trim() || loading) return;
+
+    if (analyzeAbortRef.current) {
+      analyzeAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+
     const requestId = ++analyzeRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
-      const extracted = await extractSkills(jdText);
+      const extracted = await extractSkills(jdText, { signal: controller.signal });
       if (requestId !== analyzeRequestIdRef.current) return;
       setSkills(extracted);
       saveData("extractedSkills", extracted);
       saveData("lastJD", jdText);
       showToast("Skills successfully extracted!");
     } catch (err) {
-      if (requestId !== analyzeRequestIdRef.current) return;
-      setError(err.message || "Failed to analyze JD. Please verify your API key or network.");
+      if (err?.name === "AbortError" || requestId !== analyzeRequestIdRef.current) {
+        return;
+      }
+      setError(
+        err?.status
+          ? err.message
+          : "Failed to analyze job description. Please check your connection and try again."
+      );
     } finally {
       if (requestId === analyzeRequestIdRef.current) {
         setLoading(false);

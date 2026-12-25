@@ -10,7 +10,7 @@ async function getAuthToken() {
   return currentUser.getIdToken();
 }
 
-export async function extractSkills(jdText) {
+export async function extractSkills(jdText, { signal } = {}) {
   const token = await getAuthToken();
 
   const response = await fetch(EXTRACT_SKILLS_ENDPOINT, {
@@ -20,6 +20,7 @@ export async function extractSkills(jdText) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ jdText }),
+    signal,
   });
 
   const data = await response.json().catch(() => ({}));
@@ -28,7 +29,11 @@ export async function extractSkills(jdText) {
     const message =
       data?.error?.message ||
       `Unable to analyze job description (status ${response.status}).`;
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = response.status;
+    err.code = data?.error?.code || "API_ERROR";
+    err.requestId = data?.error?.requestId || response.headers?.get?.("x-request-id") || null;
+    throw err;
   }
 
   if (!data?.skills || typeof data.skills !== "object") {

@@ -18,20 +18,33 @@ export default function JobBoard() {
   });
 
   const searchRequestIdRef = useRef(0);
+  const searchAbortRef = useRef(null);
 
   const handleSearch = async (overrideRole) => {
     const targetRole = overrideRole !== undefined ? overrideRole : role;
     if (!targetRole.trim() && !location.trim()) return;
+
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     const requestId = ++searchRequestIdRef.current;
     setLoading(true);
     setError(null);
     setSearched(true);
     try {
-      const results = await searchJobs({ role: targetRole, location });
+      const results = await searchJobs(
+        { role: targetRole, location },
+        { signal: controller.signal }
+      );
       if (requestId !== searchRequestIdRef.current) return;
       setJobs(results);
-    } catch {
-      if (requestId !== searchRequestIdRef.current) return;
+    } catch (err) {
+      if (err?.name === "AbortError" || requestId !== searchRequestIdRef.current) {
+        return;
+      }
       setError("Unable to reach job listings service right now. Please check your connection or search again.");
     } finally {
       if (requestId === searchRequestIdRef.current) {

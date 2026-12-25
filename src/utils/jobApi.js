@@ -10,7 +10,10 @@ async function getAuthToken() {
   return currentUser.getIdToken();
 }
 
-export async function searchJobs({ role = "", location = "", page = 1 } = {}) {
+export async function searchJobs(
+  { role = "", location = "", page = 1 } = {},
+  { signal } = {}
+) {
   const token = await getAuthToken();
 
   const params = new URLSearchParams();
@@ -23,6 +26,7 @@ export async function searchJobs({ role = "", location = "", page = 1 } = {}) {
     headers: {
       Authorization: `Bearer ${token}`,
     },
+    signal,
   });
 
   const data = await response.json().catch(() => ({}));
@@ -31,7 +35,11 @@ export async function searchJobs({ role = "", location = "", page = 1 } = {}) {
     const message =
       data?.error?.message ||
       `Failed to fetch jobs (status ${response.status}).`;
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = response.status;
+    err.code = data?.error?.code || "API_ERROR";
+    err.requestId = data?.error?.requestId || response.headers?.get?.("x-request-id") || null;
+    throw err;
   }
 
   if (!Array.isArray(data?.results)) {
