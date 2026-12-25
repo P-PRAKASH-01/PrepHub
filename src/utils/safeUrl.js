@@ -1,6 +1,7 @@
 /**
  * Safe URL validation helper for client-side external links and navigation.
- * Rejects javascript:, data:, vbscript:, file:, and malformed URLs.
+ * Rejects javascript:, data:, vbscript:, file:, embedded credentials
+ * (user:pass@host), control characters, and malformed URLs.
  * Only allows https: (and http: when explicitly permitted).
  */
 
@@ -17,6 +18,11 @@ export function isSafeExternalUrl(rawUrl, { allowHttp = false } = {}) {
   try {
     parsed = new URL(trimmed);
   } catch {
+    return false;
+  }
+
+  // Reject deceptive credential-bearing URLs (e.g. https://trusted.com@evil.com)
+  if (parsed.username || parsed.password) {
     return false;
   }
 

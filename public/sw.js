@@ -1,3 +1,4 @@
+const CACHE_PREFIX = "prephub-";
 const CACHE_NAME = "prephub-shell-v2";
 const STATIC_SHELL_ASSETS = ["/", "/index.html", "/manifest.json"];
 
@@ -23,6 +24,16 @@ function isCacheableShellRequest(request, currentOrigin) {
   return STATIC_SHELL_ASSETS.includes(url.pathname);
 }
 
+/**
+ * Returns only outdated caches owned by PrepHub so unrelated Cache Storage
+ * entries belonging to other origins/tools on the same scope are preserved.
+ */
+function getOutdatedPrepHubCaches(cacheKeys) {
+  return cacheKeys.filter(
+    (key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME
+  );
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
@@ -38,9 +49,7 @@ self.addEventListener("activate", (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys
-            .filter((key) => key !== CACHE_NAME)
-            .map((key) => caches.delete(key))
+          getOutdatedPrepHubCaches(keys).map((key) => caches.delete(key))
         )
       )
       .then(() => self.clients.claim())
