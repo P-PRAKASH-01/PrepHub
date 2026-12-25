@@ -10,7 +10,8 @@ import {
 } from "../_lib/http.js";
 import { authenticateRequest } from "../_lib/auth.js";
 import {
-  enforceRateLimit,
+  enforceDualRateLimit,
+  parsePositiveIntConfig,
   setRateLimitHeaders,
 } from "../_lib/rateLimit.js";
 
@@ -179,20 +180,56 @@ export function createExtractSkillsHandler(deps = {}) {
       );
     }
 
-    // Rate limit per verified user ID (or secondary IP fallback)
-    const rateLimitMax = Number(env.RATE_LIMIT_AI_MAX) || 10;
-    const rateLimitWindowMs = Number(env.RATE_LIMIT_WINDOW_MS) || 60 * 1000;
-    const rl = await enforceRateLimit({
-      namespace: "ai-extract-skills",
-      identifier: authUser.uid || getClientIp(req),
-      limit: rateLimitMax,
-      windowMs: rateLimitWindowMs,
-      env,
-      fetchImpl,
-      nowMs: deps.nowMs,
-    });
+    // Validate rate-limit config and enforce both per-IP and per-user limits
+    let rl;
+    try {
+      const userLimit = parsePositiveIntConfig(
+        env.RATE_LIMIT_AI_MAX,
+        10,
+        "RATE_LIMIT_AI_MAX"
+      );
+      const ipLimit = parsePositiveIntConfig(
+        env.RATE_LIMIT_AI_IP_MAX,
+        20,
+        "RATE_LIMIT_AI_IP_MAX"
+      );
+      const rateLimitWindowMs = parsePositiveIntConfig(
+        env.RATE_LIMIT_WINDOW_MS,
+        60 * 1000,
+        "RATE_LIMIT_WINDOW_MS"
+      );
+      rl = await enforceDualRateLimit({
+        namespace: "ai-extract-skills",
+        userId: authUser.uid,
+        clientIp: getClientIp(req),
+        userLimit,
+        ipLimit,
+        windowMs: rateLimitWindowMs,
+        env,
+        fetchImpl,
+        nowMs: deps.nowMs,
+      });
+    } catch (err) {
+      safeLog("error", "rate_limit_config_error", {
+        route: "/api/ai/extract-skills",
+      });
+      return sendError(
+        res,
+        err.statusCode || 503,
+        err.code || "INVALID_RATE_LIMIT_CONFIG",
+        "Service rate-limiting configuration is invalid."
+      );
+    }
     setRateLimitHeaders(res, rl);
     if (!rl.allowed) {
+      if (rl.unavailable) {
+        return sendError(
+          res,
+          503,
+          "RATE_LIMIT_UNAVAILABLE",
+          "Service is temporarily unavailable. Please try again shortly."
+        );
+      }
       return sendError(
         res,
         429,

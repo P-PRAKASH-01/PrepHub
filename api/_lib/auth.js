@@ -2,12 +2,23 @@ import crypto from "node:crypto";
 
 /**
  * Firebase ID token verifier using Node's built-in crypto module.
- * Implements Google's published verification spec for RS256 ID tokens
+ * Implements Google's published verification specification for RS256 ID tokens
  * without requiring the heavy firebase-admin SDK.
  *
- * NOTE: Checks cryptographic signature, issuer, audience, expiry, iat,
- * auth_time, and subject (uid). It does NOT call Firebase's backend to
- * check revocation status; tokens remain valid until exp (~1h).
+ * Validated per Firebase specification:
+ * - Header: alg === "RS256", non-empty string kid matching Google x509 certs
+ * - Signature: RS256 (RSA-SHA256) verified against the matching certificate
+ * - exp: finite integer, strictly in the future (exp > nowSec)
+ * - iat: finite integer, in the past (iat <= nowSec + CLOCK_SKEW_SEC)
+ * - aud: exact match to Firebase project ID
+ * - iss: exact match to "https://securetoken.google.com/<projectId>"
+ * - sub: non-empty string, max 128 characters
+ * - auth_time: REQUIRED finite integer, in the past (auth_time <= nowSec + CLOCK_SKEW_SEC)
+ * - Consistency: exp > iat
+ *
+ * NOTE: Does not call Firebase Auth's backend for token revocation checks;
+ * revoked tokens remain valid until exp (~1 hour). For revocation checking,
+ * adopt firebase-admin verifyIdToken(token, true).
  */
 
 const GOOGLE_CERTS_URL =
@@ -22,6 +33,21 @@ let cachedCertsExpiresAt = 0;
 
 function base64UrlDecode(segment) {
   return Buffer.from(segment, "base64url");
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isFiniteInteger(value) {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
+}
+
+function createAuthError(statusCode, code, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
 }
 
 function parseMaxAgeMs(cacheControlHeader) {
@@ -53,7 +79,7 @@ async function fetchGooglePublicCerts(fetchImpl = fetch) {
   }
 
   const certs = await response.json();
-  if (!certs || typeof certs !== "object") {
+  if (!isPlainObject(certs)) {
     throw new Error("Invalid certificate payload.");
   }
 
@@ -90,26 +116,25 @@ export async function verifyFirebaseIdToken(
     nowSec = Math.floor(Date.now() / 1000),
   } = {}
 ) {
-  if (!projectId || typeof projectId !== "string") {
-    const err = new Error("Server authentication is not configured.");
-    err.statusCode = 503;
-    err.code = "AUTH_NOT_CONFIGURED";
-    throw err;
+  if (!projectId || typeof projectId !== "string" || !projectId.trim()) {
+    throw createAuthError(
+      503,
+      "AUTH_NOT_CONFIGURED",
+      "Server authentication is not configured."
+    );
   }
 
   if (!token || typeof token !== "string" || token.length > MAX_TOKEN_LENGTH) {
-    const err = new Error("Missing or invalid authentication token.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+    throw createAuthError(
+      401,
+      "UNAUTHORIZED",
+      "Missing or invalid authentication token."
+    );
   }
 
   const segments = token.split(".");
-  if (segments.length !== 3) {
-    const err = new Error("Invalid token format.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+  if (segments.length !== 3 || segments.some((s) => s.length === 0)) {
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token format.");
   }
 
   const [headerB64, payloadB64, signatureB64] = segments;
@@ -122,35 +147,39 @@ export async function verifyFirebaseIdToken(
     payload = JSON.parse(base64UrlDecode(payloadB64).toString("utf8"));
     signature = base64UrlDecode(signatureB64);
   } catch {
-    const err = new Error("Invalid token encoding.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token encoding.");
   }
 
-  if (header?.alg !== "RS256" || typeof header?.kid !== "string" || !header.kid) {
-    const err = new Error("Unsupported token header.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+  if (
+    !isPlainObject(header) ||
+    !isPlainObject(payload) ||
+    header.alg !== "RS256" ||
+    typeof header.kid !== "string" ||
+    !header.kid.trim()
+  ) {
+    throw createAuthError(401, "UNAUTHORIZED", "Unsupported token header.");
   }
 
   let certs;
   try {
     certs = certsOverride || (await fetchGooglePublicCerts(fetchImpl));
   } catch {
-    const err = new Error("Authentication service temporarily unavailable.");
-    err.statusCode = 503;
-    err.code = "AUTH_UNAVAILABLE";
-    throw err;
+    throw createAuthError(
+      503,
+      "AUTH_UNAVAILABLE",
+      "Authentication service temporarily unavailable."
+    );
   }
 
-  const cert = certs[header.kid];
-  if (!cert) {
-    const err = new Error("Token signing key not recognized.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+  const cert = Object.prototype.hasOwnProperty.call(certs, header.kid)
+    ? certs[header.kid]
+    : null;
+  if (typeof cert !== "string" || !cert) {
+    throw createAuthError(
+      401,
+      "UNAUTHORIZED",
+      "Token signing key not recognized."
+    );
   }
 
   const signingInput = `${headerB64}.${payloadB64}`;
@@ -166,30 +195,46 @@ export async function verifyFirebaseIdToken(
   }
 
   if (!signatureValid) {
-    const err = new Error("Invalid token signature.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token signature.");
   }
 
-  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  const expectedIssuer = `https://securetoken.google.com/${projectId.trim()}`;
+
+  // Required claim validation per Firebase ID token verification spec
+  if (payload.aud !== projectId.trim()) {
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token audience.");
+  }
+
+  if (payload.iss !== expectedIssuer) {
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token issuer.");
+  }
 
   if (
-    payload.aud !== projectId ||
-    payload.iss !== expectedIssuer ||
     typeof payload.sub !== "string" ||
     payload.sub.length === 0 ||
-    payload.sub.length > 128 ||
-    typeof payload.exp !== "number" ||
-    payload.exp <= nowSec ||
-    typeof payload.iat !== "number" ||
-    payload.iat > nowSec + CLOCK_SKEW_SEC ||
-    (typeof payload.auth_time === "number" && payload.auth_time > nowSec + CLOCK_SKEW_SEC)
+    payload.sub.length > 128
   ) {
-    const err = new Error("Token claims validation failed.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token subject.");
+  }
+
+  if (!isFiniteInteger(payload.exp) || payload.exp <= nowSec) {
+    throw createAuthError(401, "UNAUTHORIZED", "Token has expired or has invalid expiration.");
+  }
+
+  if (!isFiniteInteger(payload.iat) || payload.iat > nowSec + CLOCK_SKEW_SEC) {
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token issued-at time.");
+  }
+
+  if (payload.exp <= payload.iat) {
+    throw createAuthError(401, "UNAUTHORIZED", "Invalid token lifetime.");
+  }
+
+  if (
+    !isFiniteInteger(payload.auth_time) ||
+    payload.auth_time <= 0 ||
+    payload.auth_time > nowSec + CLOCK_SKEW_SEC
+  ) {
+    throw createAuthError(401, "UNAUTHORIZED", "Missing or invalid token auth_time.");
   }
 
   return {
@@ -200,23 +245,13 @@ export async function verifyFirebaseIdToken(
 }
 
 export async function authenticateRequest(req, options = {}) {
-  if (typeof options.verifyToken === "function") {
-    const token = extractBearerToken(req);
-    if (!token) {
-      const err = new Error("Authentication required.");
-      err.statusCode = 401;
-      err.code = "UNAUTHORIZED";
-      throw err;
-    }
-    return options.verifyToken(token);
-  }
-
   const token = extractBearerToken(req);
   if (!token) {
-    const err = new Error("Authentication required.");
-    err.statusCode = 401;
-    err.code = "UNAUTHORIZED";
-    throw err;
+    throw createAuthError(401, "UNAUTHORIZED", "Authentication required.");
+  }
+
+  if (typeof options.verifyToken === "function") {
+    return options.verifyToken(token);
   }
 
   return verifyFirebaseIdToken(token, options);

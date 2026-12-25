@@ -13,7 +13,12 @@ import {
   RESULTS_PER_PAGE,
 } from "../api/jobs/search.js";
 import { clearCertCache, verifyFirebaseIdToken } from "../api/_lib/auth.js";
-import { clearMemoryRateLimits, enforceRateLimit } from "../api/_lib/rateLimit.js";
+import {
+  clearMemoryRateLimits,
+  enforceDualRateLimit,
+  enforceRateLimit,
+  parsePositiveIntConfig,
+} from "../api/_lib/rateLimit.js";
 
 // Synthetic test credentials only (never real keys)
 const FAKE_PROJECT_ID = "prephub-test-proj";
@@ -124,38 +129,40 @@ test("verifyFirebaseIdToken accepts valid RS256 token and extracts uid", async (
   assert.equal(verified.email, "student@example.edu");
 });
 
-test("verifyFirebaseIdToken rejects expired, wrong-aud, wrong-iss, and forged tokens", async () => {
+test("verifyFirebaseIdToken rejects expired, wrong-aud, wrong-iss, forged, invalid iat/exp, and missing/future auth_time tokens", async () => {
   const nowSec = Math.floor(Date.now() / 1000);
-
-  const expired = signTestJwt({ exp: nowSec - 60 });
-  await assert.rejects(
-    verifyFirebaseIdToken(expired, {
-      projectId: FAKE_PROJECT_ID,
-      certsOverride: TEST_CERTS,
-    }),
-    (err) => err.statusCode === 401
-  );
-
-  const wrongAud = signTestJwt({ aud: "other-project" });
-  await assert.rejects(
-    verifyFirebaseIdToken(wrongAud, {
-      projectId: FAKE_PROJECT_ID,
-      certsOverride: TEST_CERTS,
-    }),
-    (err) => err.statusCode === 401
-  );
-
   const { privateKey: wrongKey } = crypto.generateKeyPairSync("rsa", {
     modulusLength: 2048,
   });
-  const forged = signTestJwt({}, { privateKey: wrongKey });
-  await assert.rejects(
-    verifyFirebaseIdToken(forged, {
-      projectId: FAKE_PROJECT_ID,
-      certsOverride: TEST_CERTS,
-    }),
-    (err) => err.statusCode === 401
-  );
+
+  const invalidCases = [
+    ["expired", signTestJwt({ exp: nowSec - 60 })],
+    ["missing exp", signTestJwt({ exp: undefined })],
+    ["non-numeric exp", signTestJwt({ exp: "tomorrow" })],
+    ["exp <= iat", signTestJwt({ iat: nowSec - 10, exp: nowSec - 10 })],
+    ["missing iat", signTestJwt({ iat: undefined })],
+    ["non-numeric iat", signTestJwt({ iat: "now" })],
+    ["future iat", signTestJwt({ iat: nowSec + 300, exp: nowSec + 3600 })],
+    ["missing auth_time", signTestJwt({ auth_time: undefined })],
+    ["non-numeric auth_time", signTestJwt({ auth_time: "earlier" })],
+    ["future auth_time", signTestJwt({ auth_time: nowSec + 300 })],
+    ["zero auth_time", signTestJwt({ auth_time: 0 })],
+    ["wrong audience", signTestJwt({ aud: "other-project" })],
+    ["wrong issuer", signTestJwt({ iss: "https://securetoken.google.com/other-project" })],
+    ["forged signature", signTestJwt({}, { privateKey: wrongKey })],
+  ];
+
+  for (const [label, token] of invalidCases) {
+    await assert.rejects(
+      verifyFirebaseIdToken(token, {
+        projectId: FAKE_PROJECT_ID,
+        certsOverride: TEST_CERTS,
+        nowSec,
+      }),
+      (err) => err.statusCode === 401,
+      `Expected 401 for ${label}`
+    );
+  }
 });
 
 test("both endpoints reject unauthorized requests (missing/malformed token)", async () => {
@@ -427,9 +434,48 @@ test("AI endpoint enforces per-user rate limit and returns 429 with headers", as
   assertNoSecretsLeaked(blockedRes.getRawBody());
 });
 
-test("enforceRateLimit uses Upstash Redis REST pipeline when configured", async () => {
-  let calledUrl = "";
-  const result = await enforceRateLimit({
+test("enforceRateLimit uses atomic Upstash Redis EVAL and enforces quota under concurrency", async () => {
+  const counters = new Map();
+  let capturedCommand = null;
+
+  const mockRedisFetch = async (url, init) => {
+    assert.equal(url, "https://mock-redis.upstash.io/pipeline");
+    const body = JSON.parse(init.body);
+    capturedCommand = body[0];
+    const key = capturedCommand[3];
+    const windowMs = Number(capturedCommand[4]);
+    const next = (counters.get(key) || 0) + 1;
+    counters.set(key, next);
+    return {
+      ok: true,
+      json: async () => [{ result: [next, windowMs] }],
+    };
+  };
+
+  const results = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      enforceRateLimit({
+        namespace: "concurrent",
+        identifier: "user-burst",
+        limit: 3,
+        windowMs: 60000,
+        env: {
+          UPSTASH_REDIS_REST_URL: "https://mock-redis.upstash.io",
+          UPSTASH_REDIS_REST_TOKEN: "mock-upstash-token",
+        },
+        fetchImpl: mockRedisFetch,
+      })
+    )
+  );
+
+  assert.equal(capturedCommand[0], "EVAL");
+  assert.equal(results.filter((r) => r.allowed).length, 3);
+  assert.equal(results.filter((r) => !r.allowed).length, 2);
+  assert.ok(results.every((r) => r.store === "upstash-redis"));
+});
+
+test("enforceRateLimit fails closed when Redis is configured but unavailable or malformed", async () => {
+  const unavailable = await enforceRateLimit({
     namespace: "test",
     identifier: "user-1",
     limit: 5,
@@ -438,19 +484,127 @@ test("enforceRateLimit uses Upstash Redis REST pipeline when configured", async 
       UPSTASH_REDIS_REST_URL: "https://mock-redis.upstash.io",
       UPSTASH_REDIS_REST_TOKEN: "mock-upstash-token",
     },
-    fetchImpl: async (url) => {
-      calledUrl = url;
-      return {
-        ok: true,
-        json: async () => [{ result: 6 }, { result: 45000 }],
-      };
+    fetchImpl: async () => {
+      throw new Error("Connection refused");
     },
   });
+  assert.equal(unavailable.allowed, false);
+  assert.equal(unavailable.unavailable, true);
+  assert.equal(unavailable.statusCode, 503);
 
-  assert.equal(calledUrl, "https://mock-redis.upstash.io/pipeline");
-  assert.equal(result.store, "upstash-redis");
-  assert.equal(result.allowed, false);
-  assert.equal(result.retryAfterSec, 45);
+  const malformed = await enforceRateLimit({
+    namespace: "test",
+    identifier: "user-1",
+    limit: 5,
+    windowMs: 60000,
+    env: {
+      UPSTASH_REDIS_REST_URL: "https://mock-redis.upstash.io",
+      UPSTASH_REDIS_REST_TOKEN: "mock-upstash-token",
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => [{ result: "not-an-array" }],
+    }),
+  });
+  assert.equal(malformed.allowed, false);
+  assert.equal(malformed.unavailable, true);
+  assert.equal(malformed.statusCode, 503);
+
+  const missingWhenRequired = await enforceRateLimit({
+    namespace: "test",
+    identifier: "user-1",
+    limit: 5,
+    windowMs: 60000,
+    env: {
+      REQUIRE_SHARED_RATE_LIMIT: "true",
+    },
+  });
+  assert.equal(missingWhenRequired.allowed, false);
+  assert.equal(missingWhenRequired.unavailable, true);
+  assert.equal(missingWhenRequired.statusCode, 503);
+});
+
+test("enforceDualRateLimit enforces per-IP limits across different users", async () => {
+  const env = baseEnv();
+  const r1 = await enforceDualRateLimit({
+    namespace: "dual",
+    userId: "user-a",
+    clientIp: "203.0.113.10",
+    userLimit: 10,
+    ipLimit: 2,
+    windowMs: 60000,
+    env,
+  });
+  const r2 = await enforceDualRateLimit({
+    namespace: "dual",
+    userId: "user-b",
+    clientIp: "203.0.113.10",
+    userLimit: 10,
+    ipLimit: 2,
+    windowMs: 60000,
+    env,
+  });
+  const r3 = await enforceDualRateLimit({
+    namespace: "dual",
+    userId: "user-c",
+    clientIp: "203.0.113.10",
+    userLimit: 10,
+    ipLimit: 2,
+    windowMs: 60000,
+    env,
+  });
+
+  assert.equal(r1.allowed, true);
+  assert.equal(r2.allowed, true);
+  assert.equal(r3.allowed, false);
+  assert.equal(r3.scope, "ip");
+});
+
+test("rate limit rejects invalid quota and window configurations safely", async () => {
+  assert.throws(() => parsePositiveIntConfig("0", 10, "TEST"), (e) => e.statusCode === 503);
+  assert.throws(() => parsePositiveIntConfig("-5", 10, "TEST"), (e) => e.statusCode === 503);
+  assert.throws(() => parsePositiveIntConfig("abc", 10, "TEST"), (e) => e.statusCode === 503);
+  assert.throws(() => parsePositiveIntConfig("1.5", 10, "TEST"), (e) => e.statusCode === 503);
+
+  await assert.rejects(
+    enforceRateLimit({
+      namespace: "bad",
+      identifier: "u1",
+      limit: 0,
+      windowMs: 60000,
+    }),
+    (e) => e.statusCode === 503 && e.code === "INVALID_RATE_LIMIT_CONFIG"
+  );
+
+  await assert.rejects(
+    enforceRateLimit({
+      namespace: "bad",
+      identifier: "u1",
+      limit: 5,
+      windowMs: 500,
+    }),
+    (e) => e.statusCode === 503 && e.code === "INVALID_RATE_LIMIT_CONFIG"
+  );
+
+  const handler = createExtractSkillsHandler({
+    env: baseEnv({ RATE_LIMIT_AI_MAX: "0" }),
+    certsOverride: TEST_CERTS,
+  });
+  const res = createMockRes();
+  await handler(
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${signTestJwt()}`,
+        "content-type": "application/json",
+      },
+      body: { jdText: "React and Node.js software engineer position." },
+    },
+    res
+  );
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.getJson().error.code, "INVALID_RATE_LIMIT_CONFIG");
+  assertNoSecretsLeaked(res.getRawBody());
 });
 
 // ---------------------------------------------------------------------------
