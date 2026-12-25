@@ -102,3 +102,90 @@ test("safeUrl handles Unicode and control-character edge cases safely", () => {
   assert.equal(isSafeExternalUrl("https://example.com/\u0007bad"), false);
   assert.equal(isSafeExternalUrl("https://bücher.example/path"), true);
 });
+
+test("storage enforces UTF-8 byte limit on Unicode-heavy payloads (not UTF-16 code units)", () => {
+  setStorageScope("uid_unicode");
+  // Each 4-byte emoji is 2 UTF-16 code units in JS .length, but 4 UTF-8 bytes
+  // 150,000 emojis = 300,000 JS .length (< 524,288) BUT 600,000 UTF-8 bytes (> 524,288)
+  const emojiPayload = "🚀".repeat(150_000);
+  assert.ok(emojiPayload.length < 512 * 1024);
+  assert.ok(Buffer.byteLength(emojiPayload, "utf8") > 512 * 1024);
+  assert.equal(saveData("lastJD", emojiPayload), false);
+
+  mockStorage.setItem("prephub:uid_unicode:lastJD", JSON.stringify(emojiPayload));
+  assert.equal(getData("lastJD"), null);
+});
+
+test("storage bounds company count, nested skill count, oversized keys, and extractedSkills", () => {
+  const companies = {};
+  for (let i = 0; i < 120; i++) {
+    companies[`Company-${i}`] = {
+      name: `Corp ${i}`,
+      role: "SWE",
+      skills: Array.from({ length: 130 }, (_, j) => `S-${j}`),
+    };
+  }
+  companies["K".repeat(150)] = { name: "TooLongKey", role: "SWE", skills: ["JS"] };
+  companies["bad-entry"] = "corrupted";
+
+  const normCompanies = validatePersistedData("companyTrackers", companies);
+  assert.equal(Object.keys(normCompanies).length, 100);
+  assert.equal(normCompanies["Company-0"].skills.length, 100);
+  assert.equal(normCompanies["K".repeat(150)], undefined);
+  assert.equal(normCompanies["bad-entry"], undefined);
+
+  const extracted = {};
+  for (let i = 0; i < 20; i++) {
+    extracted[`Category-${i}-${"C".repeat(60)}`] = Array.from(
+      { length: 60 },
+      (_, j) => `Skill-${j}-${"S".repeat(100)}`
+    );
+  }
+  const normExtracted = validatePersistedData("extractedSkills", extracted);
+  const cats = Object.keys(normExtracted);
+  assert.equal(cats.length, 15);
+  assert.ok(cats[0].length <= 40);
+  assert.equal(normExtracted[cats[0]].length, 40);
+  assert.ok(normExtracted[cats[0]][0].length <= 80);
+
+  // Account switching with bounded records preserves isolation
+  setStorageScope("uid_a");
+  saveData("companyTrackers", { Acme: { name: "Acme", role: "SWE", skills: ["Go"] } });
+  setStorageScope("uid_b");
+  assert.equal(getData("companyTrackers"), null);
+  saveData("companyTrackers", { Beta: { name: "Beta", role: "FE", skills: ["React"] } });
+  assert.deepEqual(Object.keys(getData("companyTrackers")), ["Beta"]);
+  setStorageScope("uid_a");
+  assert.deepEqual(Object.keys(getData("companyTrackers")), ["Acme"]);
+});
+
+test("normalizeSkillsResponse handles unexpected structures, mixed-case unsafe schemes, empty/incomplete output, and huge collections", () => {
+  // Unexpected / empty / incomplete outputs
+  assert.equal(normalizeSkillsResponse(""), null);
+  assert.equal(normalizeSkillsResponse("   "), null);
+  assert.equal(normalizeSkillsResponse('{"Web": "not-an-array"}'), null);
+  assert.equal(normalizeSkillsResponse('{"Web": [123, null, {}]}'), null);
+  assert.equal(normalizeSkillsResponse('{"Web": ["Rea'), null);
+
+  // Mixed-case unsafe schemes and control-character obfuscation
+  const mixedCase = JSON.stringify({
+    Web: [
+      "JaVaScRiPt:alert(1)",
+      "dAtA:text/html,xss",
+      "VbScRiPt:msgbox(1)",
+      "FiLe:///etc/passwd",
+      "Re\u0007act",
+    ],
+  });
+  assert.deepEqual(normalizeSkillsResponse(mixedCase), { Web: ["React"] });
+
+  // Excessively large generated collection capped at 15 categories / 40 skills each
+  const huge = {};
+  for (let i = 0; i < 25; i++) {
+    huge[`Cat${i}`] = Array.from({ length: 60 }, (_, j) => `Skill-${i}-${j}`);
+  }
+  const normalized = normalizeSkillsResponse(JSON.stringify(huge));
+  const keys = Object.keys(normalized);
+  assert.equal(keys.length, 15);
+  assert.equal(normalized[keys[0]].length, 40);
+});

@@ -2,31 +2,33 @@
 
 **Repository:** `P-PRAKASH-01/PrepHub`  
 **Branch:** `Security-rework`  
-**Starting commit:** `3fba755a7eb98a83ec791c819e5fe8f301e834df`  
+**Base commit:** `32da05c` (final audit corrections applied on top)  
 **Date:** 2026-12-26
 
 ---
 
 ## 1. Scope & Methodology
 
-Application-level security audit across the five workstreams without modifying the established architecture (Firebase Auth only, UID-scoped `localStorage`, Vercel serverless endpoints):
+Application-level security audit across five workstreams without changing the established architecture (Firebase Auth only, UID-scoped `localStorage`, Vercel serverless endpoints):
 1. Authentication and authorization boundaries.
-2. `localStorage` isolation, corruption resilience, and size/count integrity.
+2. `localStorage` isolation, corruption resilience, and UTF-8 byte / count integrity.
 3. Input, Unicode, control-character, and XSS resistance.
 4. AI output and external API schema/safety validation.
-5. Dependency supply-chain risk assessment.
+5. Dependency supply-chain risk assessment (reconciled against exact locked versions in `package-lock.json`).
 
 ---
 
 ## 2. Files Audited & Modified
 
 - **Audited:** `api/_lib/auth.js`, `api/_lib/http.js`, `api/_lib/rateLimit.js`, `api/ai/extract-skills.js`, `api/jobs/search.js`, `src/utils/storage.js`, `src/utils/safeUrl.js`, `src/utils/authLifecycle.js`, `src/context/AuthContext.jsx`, `src/components/ProtectedRoute.jsx`, `src/pages/*`, `package.json`, `package-lock.json`.
-- **Modified:**
+- **Modified (Phase 6 commit `32da05c`):**
   - `api/ai/extract-skills.js` — Prototype-key filtering, control-character stripping, and unsafe-scheme rejection in `normalizeSkillsResponse()`.
-  - `src/utils/storage.js` — Added `512 KB` per-key serialized byte cap on both read and write, plus bounded item counts and string lengths across `skillTracker`, `companyTrackers`, `savedJobs`, and `lastJD`.
-- **Created:**
-  - `tests/phase6-application-security.test.js` (5 regression tests)
-  - `docs/security/PHASE-6-APPLICATION-SECURITY-AUDIT.md` (this report)
+  - `src/utils/storage.js` — Per-key size cap and item/length bounds.
+  - `tests/phase6-application-security.test.js` — Initial 5 regression tests.
+- **Modified (Phase 6 Final Audit Corrections):**
+  - `src/utils/storage.js` — Fixed `MAX_SERIALIZED_BYTES` check to measure true **UTF-8 bytes** via `TextEncoder` instead of UTF-16 `string.length`; added `entryKey.length <= 120` bound on `companyTrackers` and category/skill count & length bounds on `extractedSkills`.
+  - `tests/phase6-application-security.test.js` — Added 3 regression tests covering Unicode-heavy UTF-8 byte boundaries, oversized company keys & `extractedSkills` / account switching with bounded records, and unexpected/mixed-case/empty/incomplete/huge AI responses.
+  - `docs/security/PHASE-6-APPLICATION-SECURITY-AUDIT.md` — Reconciled exact locked versions and advisory details.
 
 ---
 
@@ -34,40 +36,47 @@ Application-level security audit across the five workstreams without modifying t
 
 | ID | Severity | Finding | Fix Implemented |
 | :--- | :--- | :--- | :--- |
-| **P6-1** | **Medium** | `normalizeSkillsResponse()` in `api/ai/extract-skills.js` did not reject dangerous prototype category keys (`__proto__`, `constructor`, `prototype`) or unsafe schemes / control characters in AI-generated skill strings. | Added `DANGEROUS_CATEGORY_KEYS` filtering and `sanitizeGeneratedSkill()` (strips ASCII control characters, rejects `javascript:`, `data:`, `vbscript:`, `file:`) for both JSON and bullet-list fallback paths. |
-| **P6-2** | **Medium** | `src/utils/storage.js` enforced shape validation but lacked per-key size limits and item/string length bounds, allowing oversized or corrupted records to consume excessive memory/quota. | Added `MAX_SERIALIZED_BYTES = 512 KB` on `getData`/`saveData`, plus caps on counts (`500` skills, `100` companies, `100` skills/company, `200` saved jobs) and text lengths (`120` short fields, `200` job titles, `4,000` descriptions, `20,000` `lastJD`). |
+| **P6-1** | **Medium** | `normalizeSkillsResponse()` in `api/ai/extract-skills.js` did not reject dangerous prototype category keys (`__proto__`, `constructor`, `prototype`) or unsafe schemes / control characters in AI-generated skill strings. | Added `DANGEROUS_CATEGORY_KEYS` filtering and `sanitizeGeneratedSkill()` (strips ASCII control characters, rejects `javascript:`, `data:`, `vbscript:`, `file:` case-insensitively) for both JSON and bullet-list fallback paths. |
+| **P6-2** | **Medium** | `src/utils/storage.js` lacked per-key size limits and item/string length bounds; initial `32da05c` fix compared UTF-16 `.length` against `MAX_SERIALIZED_BYTES`. | Switched to accurate UTF-8 byte counting via `TextEncoder().encode(str).byteLength <= 512 KB`, bounded `companyTrackers` key length (`<= 120`), and bounded `extractedSkills` (`15` categories, `40` skills/category, `40`/`80` chars). |
 
 ---
 
-## 4. Workstream Audit Summary
+## 4. Dependency Audit Reconciliation (Exact Locked Versions)
 
-- **Workstream 1 (Auth & AuthZ):** Verified `api/_lib/auth.js` derives identity strictly from RS256-verified `payload.sub` and ignores client-supplied UIDs. Already covered by 18 tests in `tests/api-security.test.js`.
-- **Workstream 2 (`localStorage` Isolation):** UID-scoped keys (`prephub:<uid>:<key>`), fail-closed unauthenticated access, strict boolean `learned`, dangerous-key rejection, and new size/count bounds. Covered by `tests/storage-auth-isolation.test.js`, `tests/auth-lifecycle.test.js`, and `tests/phase6-application-security.test.js`.
-- **Workstream 3 (Input & XSS):** Zero unsafe DOM sinks in `src/`, `public/`, and `index.html`; React escaping verified via `renderToStaticMarkup`; `safeUrl.js` blocks unsafe schemes, embedded credentials, and control characters while supporting valid Unicode HTTPS URLs.
-- **Workstream 4 (AI Output & External APIs):** Both upstream readers enforce incremental streaming byte limits (`256 KB` HF, `512 KB` Adzuna) and `UPSTREAM_RESPONSE_TOO_LARGE`. AI skill extraction now strips control chars and blocks dangerous prototype keys and unsafe URL schemes.
-- **Workstream 5 (Dependencies):**
-  - **Advisories:** `GHSA-m9gg-hp2v-232j`, `GHSA-f596-whhp-79r4` (4 high-severity entries total via parent packages).
-  - **Chain:** `firebase` → `@firebase/firestore` / `@firebase/firestore-compat` → `@grpc/grpc-js <=1.13.5`.
-  - **Production reachability:** **Unreachable** — PrepHub imports only `firebase/app` and `firebase/auth`.
-  - **Exploitability:** **None** in the current client-only Auth architecture.
-  - **Patched version & risk:** `firebase@13.5.1` (breaking major version upgrade).
-  - **Recommendation:** Keep unforced; evaluate Firebase v13 in a dedicated upgrade branch with live Google OAuth regression testing.
+Inspected directly from `package-lock.json`:
+
+| Package | Locked Version | Affected / Role |
+| :--- | :--- | :--- |
+| `firebase` | **`12.11.0`** | Direct dependency (re-exports auth/firestore/etc.; audit flags range `<= 13.4.0`) |
+| `@firebase/firestore` | **`4.13.0`** | Transitive unused dependency (audit flags `<= 4.20.0`) |
+| `@firebase/firestore-compat` | **`0.4.7`** | Transitive unused dependency (audit flags `<= 0.4.18`) |
+| `@grpc/grpc-js` | **`1.9.16`** | Transitive leaf dependency (**vulnerable range `<= 1.13.5`**) |
+
+- **NPM Audit Count:** **4 high-severity entries** (1 vulnerable leaf package + 3 parent packages reporting the same transitive dependency):
+  - `GHSA-m9gg-hp2v-232j` (High): `@grpc/grpc-js` — *In certain configurations, `getAuthContext` can return unauthorized certificates as though they were authorized.*
+  - `GHSA-f596-whhp-79r4` (High): `@grpc/grpc-js` — *Server transmits some error messages thrown by method handlers to the client in status messages.*
+- **Patched Path Reported by npm:** `npm audit fix --force` installs `firebase@13.5.1` (breaking major version upgrade).
+- **Production Reachability & Exploitability Assessment:**
+  - PrepHub imports only `firebase/app` and `firebase/auth` (verified in `src/firebase.js` and `src/context/AuthContext.jsx`). Neither `@firebase/firestore` nor `@grpc/grpc-js` is imported in `src/` or `api/`.
+  - While the code path is not directly imported by the application, this report **does not claim absolute zero exploitability** without bundle tree-shaking/runtime analysis across every build environment.
+  - **Recommended Remediation:** Keep `firebase@12.11.0` unforced in this security branch; evaluate upgrading to `firebase@13.x` in a dedicated compatibility branch with live Google OAuth verification.
 
 ---
 
 ## 5. Verification Results
 
-- **`npm test`**: Exit `0` — **65 / 65 passed, 0 failed, 0 skipped** (across 7 test files; exact timing recorded in completion report).
-- **`npm run build`**: Exit `0` — Clean Vite production build.
-- **`npm run lint`**: Exit `1` — `✖ 14 problems (13 errors, 1 warning)` — 0 new issues; pre-existing baseline in untouched UI files.
-- **`npm audit`**: Exit `1` — 4 unreachable high-severity transitive advisories documented above.
+- **`npm test`** (`TEST_EXIT=0`): **68 / 68 passed, 0 failed, 0 skipped** (across 7 test files)
+- **`npm run build`** (`BUILD_EXIT=0`): Clean Vite production build (`vite v8.4.6`)
+- **`npm run lint`** (`LINT_EXIT=1`): `14 problems (13 errors, 1 warning)` — 0 new issues after replacing `Buffer` with `TextEncoder` in `src/utils/storage.js`; pre-existing baseline in untouched UI files.
+- **`npm audit`** (`AUDIT_EXIT=1`): `4 high severity vulnerabilities` (exact locked chain documented in Section 4).
 
 ---
 
 ## 6. Remaining Risks & Manual Verification Checklist
 
 - Live Vercel Preview check pending: Google OAuth, profile avatars, Google Fonts, `/api/*`, response headers, and CSP Report-Only violations.
-- Upstash Redis env vars (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REQUIRE_SHARED_RATE_LIMIT=true`) must be configured in Vercel production (production now fails closed with `503` without them).
+- Upstash Redis env vars (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REQUIRE_SHARED_RATE_LIMIT=true`) must be configured in Vercel production (production fails closed with `503` without them).
 - Rotate old Hugging Face and Adzuna credentials after verifying the deployed serverless endpoints.
-- Client-side `localStorage` is not a security boundary against the browser/device owner.
+- Client-side `localStorage` is device-specific and not a security boundary against the browser/device owner.
 - Pre-existing ESLint baseline (13 errors, 1 warning) remains in untouched UI components.
+- 4 unreachable transitive high-severity advisories remain under `@grpc/grpc-js@1.9.16` until a planned `firebase@13.x` evaluation.

@@ -18,6 +18,10 @@ const MAX_SKILLS_COUNT = 500;
 const MAX_COMPANIES_COUNT = 100;
 const MAX_COMPANY_SKILLS_COUNT = 100;
 const MAX_SAVED_JOBS_COUNT = 200;
+const MAX_EXTRACTED_CATEGORIES = 15;
+const MAX_EXTRACTED_SKILLS_PER_CATEGORY = 40;
+const MAX_CATEGORY_LEN = 40;
+const MAX_EXTRACTED_SKILL_LEN = 80;
 const MAX_SHORT_TEXT_LEN = 120;
 const MAX_JOB_TITLE_LEN = 200;
 const MAX_JOB_DESC_LEN = 4000;
@@ -46,6 +50,13 @@ const DANGEROUS_KEYS = new Set([
 
 function isDangerousKey(key) {
   return typeof key !== "string" || DANGEROUS_KEYS.has(key);
+}
+
+function getUtf8ByteLength(str) {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(str).byteLength;
+  }
+  return str.length * 3;
 }
 
 function isPlainObject(value) {
@@ -112,7 +123,12 @@ export function validatePersistedData(key, value) {
       let count = 0;
       for (const [entryKey, record] of Object.entries(value)) {
         if (count >= MAX_COMPANIES_COUNT) break;
-        if (!entryKey || isDangerousKey(entryKey) || !isPlainObject(record)) {
+        if (
+          !entryKey ||
+          entryKey.length > MAX_SHORT_TEXT_LEN ||
+          isDangerousKey(entryKey) ||
+          !isPlainObject(record)
+        ) {
           continue;
         }
         const name =
@@ -185,22 +201,27 @@ export function validatePersistedData(key, value) {
       if (Array.isArray(value)) {
         return value
           .filter((s) => typeof s === "string")
-          .map((s) => s.trim())
-          .filter(Boolean);
+          .map((s) => s.trim().slice(0, MAX_EXTRACTED_SKILL_LEN))
+          .filter(Boolean)
+          .slice(0, MAX_EXTRACTED_SKILLS_PER_CATEGORY);
       }
       if (isPlainObject(value)) {
         const result = {};
+        let catCount = 0;
         for (const [category, list] of Object.entries(value)) {
-          const cleanCategory = category.trim();
+          if (catCount >= MAX_EXTRACTED_CATEGORIES) break;
+          const cleanCategory = category.trim().slice(0, MAX_CATEGORY_LEN);
           if (!cleanCategory || isDangerousKey(cleanCategory) || !Array.isArray(list)) {
             continue;
           }
           const cleaned = list
             .filter((s) => typeof s === "string")
-            .map((s) => s.trim())
-            .filter(Boolean);
+            .map((s) => s.trim().slice(0, MAX_EXTRACTED_SKILL_LEN))
+            .filter(Boolean)
+            .slice(0, MAX_EXTRACTED_SKILLS_PER_CATEGORY);
           if (cleaned.length > 0) {
             result[cleanCategory] = cleaned;
+            catCount++;
           }
         }
         return result;
@@ -241,7 +262,7 @@ export function getData(key) {
   try {
     const raw = storage.getItem(scopedKey);
     if (raw === null) return null;
-    if (raw.length > MAX_SERIALIZED_BYTES) return null;
+    if (getUtf8ByteLength(raw) > MAX_SERIALIZED_BYTES) return null;
     const parsed = JSON.parse(raw);
     return validatePersistedData(key, parsed);
   } catch {
@@ -259,7 +280,7 @@ export function saveData(key, value) {
 
   try {
     const serialized = JSON.stringify(value);
-    if (serialized.length > MAX_SERIALIZED_BYTES) return false;
+    if (getUtf8ByteLength(serialized) > MAX_SERIALIZED_BYTES) return false;
     storage.setItem(scopedKey, serialized);
     return true;
   } catch {
