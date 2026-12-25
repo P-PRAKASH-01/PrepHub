@@ -1,0 +1,99 @@
+# PrepHub — Phase 5: Production Security & Deployment Readiness Audit
+
+**Repository:** `P-PRAKASH-01/PrepHub`  
+**Branch:** `Security-rework`  
+**Starting commit:** `9531ee63316734b51e55b1e18d6f4bec5f0d2c93`  
+**Date:** 2026-12-26
+
+---
+
+## 1. Initial Findings
+
+Phases 1–4 implemented the core server-side API protections, UID-scoped `localStorage` isolation, frontend security headers (`Content-Security-Policy-Report-Only`), and resilient error handling. Phase 5 verified production readiness across three workstreams without introducing new architecture, paid services, or Firebase major upgrades:
+
+- **Shared rate limiting (`api/_lib/rateLimit.js`):** Already implements atomic Upstash Redis `EVAL` and `REQUIRE_SHARED_RATE_LIMIT=true` fail-closed `503 RATE_LIMIT_UNAVAILABLE`. Endpoint-level tests proving both `/api/ai/extract-skills` and `/api/jobs/search` fail closed under missing/unreachable Redis were missing.
+- **CSP enforcement (`vercel.json`):** Remains in `Content-Security-Policy-Report-Only` mode. Live Vercel Preview browser verification has not been executed from this environment, so CSP must remain Report-Only until preview checks pass.
+- **Secret hygiene:** No `.env`, `.pem`, `.key`, `.crt`, or service-account files are tracked in Git. Only `.env.example` is tracked. No server-only credentials appear in `src/` or `dist/assets/*`.
+
+---
+
+## 2. Files Inspected & Modified
+
+- **Inspected:** `api/_lib/rateLimit.js`, `api/_lib/http.js`, `api/ai/extract-skills.js`, `api/jobs/search.js`, `vercel.json`, `.gitignore`, `.env.example`, `src/**`.
+- **Created:**
+  - `tests/phase5-production-readiness.test.js` (5 regression tests)
+  - `docs/security/PHASE-5-PRODUCTION-SECURITY-AUDIT.md` (this report)
+- **No application code changes were required**—all Phase 5 safeguards were already implemented and passed verification.
+
+---
+
+## 3. Workstream A — Shared Rate Limiting
+
+Required Vercel production environment variables:
+- `UPSTASH_REDIS_REST_URL`
+- `UPSTASH_REDIS_REST_TOKEN`
+- `REQUIRE_SHARED_RATE_LIMIT=true`
+
+Verified behavior (automated endpoint tests):
+- Missing Redis when `REQUIRE_SHARED_RATE_LIMIT=true` → HTTP `503 RATE_LIMIT_UNAVAILABLE` with `Retry-After` header on **both** endpoints (no silent fallback to memory).
+- Configured Redis unreachable → HTTP `503 RATE_LIMIT_UNAVAILABLE` on **both** endpoints **before** calling Hugging Face or Adzuna; no Upstash token leaked in responses.
+- Shared Redis normal requests → HTTP `200`; quota exhaustion → HTTP `429 RATE_LIMITED` with `Retry-After`.
+- Local development fallback (when Redis is unset and `REQUIRE_SHARED_RATE_LIMIT` is not `"true"`) remains preserved.
+
+> **Status:** Production-wide shared rate limiting is **NOT yet verified live on Vercel** until these three environment variables are configured in Vercel Project Settings and exercised in production/preview.
+
+---
+
+## 4. Workstream B — CSP Enforcement Readiness
+
+- **Current mode:** `Content-Security-Policy-Report-Only` (NOT yet enforced).
+- **Required domains allowlisted:**
+  - `script-src`: `'self'`, `https://apis.google.com`, `https://accounts.google.com`
+  - `style-src`: `'self'`, `'unsafe-inline'`, `https://fonts.googleapis.com`
+  - `font-src`: `'self'`, `https://fonts.gstatic.com`, `data:`
+  - `img-src`: `'self'`, `data:`, `https://lh3.googleusercontent.com`, `https://ui-avatars.com`, `https://*.googleusercontent.com` (needed for Google avatar CDN shards)
+  - `connect-src`: `'self'`, `https://identitytoolkit.googleapis.com`, `https://securetoken.googleapis.com`, `https://www.googleapis.com`, `https://firebase.googleapis.com`, `https://firebaseinstallations.googleapis.com`
+  - `frame-src`: `'self'`, `https://accounts.google.com`, `https://*.firebaseapp.com` (needed for Firebase Auth OAuth iframe)
+  - `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `upgrade-insecure-requests`
+- **No broad `*` wildcards** in `default-src`, `script-src`, or `connect-src` (verified by automated test).
+- **Before switching to enforced `Content-Security-Policy`**, verify on a Vercel Preview deployment:
+  1. Login page & Google Fonts load with zero CSP violations.
+  2. Google OAuth popup sign-in succeeds with zero CSP violations.
+  3. Profile avatars load cleanly (`lh3.googleusercontent.com` / `ui-avatars.com`).
+  4. `/api/ai/extract-skills` and `/api/jobs/search` succeed.
+  5. DevTools Network shows all expected security headers.
+
+---
+
+## 5. Workstream C — Secret & Environment Hygiene
+
+- **Tracked sensitive files:** Only `.env.example` is tracked (`git ls-files` verified zero `.env`, `.pem`, `.key`, `.crt`, or service-account files).
+- **`.gitignore`:** Ignores `.env` and `.env.*` while explicitly allowing `!.env.example`.
+- **Frontend `import.meta.env.*` usage:** Only the 6 public Firebase browser config variables (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`).
+- **Bundle audit (`dist/assets/*`):** 0 matches for `VITE_HF_TOKEN`, `VITE_ADZUNA_APP_ID`, `VITE_ADZUNA_APP_KEY`, `router.huggingface.co`, `api.adzuna.com`, or `hf_*` tokens.
+- **Log redaction (`safeLog`):** Verified by automated test to redact `Bearer` JWTs, `apiKey`, `hf_*` tokens, `app_id`, and `app_key`.
+- **Credential rotation status:** **NOT yet rotated.** Steps to execute *after* deploying and verifying the new serverless endpoints on Vercel:
+  1. Generate a new Hugging Face token and update `HF_TOKEN` in Vercel; revoke the old token.
+  2. Regenerate/rotate Adzuna API key and update `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` in Vercel; deactivate old key.
+  3. Remove legacy `VITE_HF_TOKEN`, `VITE_ADZUNA_APP_ID`, and `VITE_ADZUNA_APP_KEY` from Vercel Project Settings.
+  4. Redeploy and confirm both endpoints return HTTP `200` for an authenticated user.
+
+---
+
+## 6. Verification Results
+
+- **`npm test`**: Exit `0` — **57 / 57 passed, 0 failed, 0 skipped** (across 6 test files; exact timing in completion report).
+- **`npm run build`**: Exit `0` — Clean Vite production build.
+- **`npm run lint`**: Exit `1` — `14 problems (13 errors, 1 warning)` (0 new; pre-existing baseline in untouched UI files).
+- **`npm audit`**: Exit `1` — `4 high severity vulnerabilities` unchanged (unused transitive chain `firebase` → `@firebase/firestore` / `@firebase/firestore-compat` → `@grpc/grpc-js <=1.13.5`; `GHSA-m9gg-hp2v-232j`, `GHSA-f596-whhp-79r4`).
+
+---
+
+## 7. Remaining Manual Deployment Checklist
+
+1. Configure `HF_TOKEN`, `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` in Vercel Project Settings.
+2. Configure `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, and `REQUIRE_SHARED_RATE_LIMIT=true` in Vercel Project Settings.
+3. Deploy `Security-rework` to Vercel Preview and complete the CSP verification checks in Section 4.
+4. Once preview checks pass, switch `Content-Security-Policy-Report-Only` → `Content-Security-Policy` in `vercel.json`.
+5. Merge `Security-rework` into `main` only after review and preview verification.
+6. After production deploy is verified, rotate old Hugging Face and Adzuna credentials and remove legacy `VITE_*` secrets from Vercel.
