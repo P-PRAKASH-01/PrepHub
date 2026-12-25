@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import { saveData, getData } from "../utils/storage";
 import { extractSkills } from "../utils/aiApi";
 
@@ -56,20 +56,27 @@ export default function JDAnalyzer() {
     setTimeout(() => setToast(null), 3500);
   };
 
+  const analyzeRequestIdRef = useRef(0);
+
   const handleAnalyze = async () => {
     if (!jdText.trim()) return;
+    const requestId = ++analyzeRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const extracted = await extractSkills(jdText);
+      if (requestId !== analyzeRequestIdRef.current) return;
       setSkills(extracted);
       saveData("extractedSkills", extracted);
       saveData("lastJD", jdText);
       showToast("Skills successfully extracted!");
     } catch (err) {
+      if (requestId !== analyzeRequestIdRef.current) return;
       setError(err.message || "Failed to analyze JD. Please verify your API key or network.");
     } finally {
-      setLoading(false);
+      if (requestId === analyzeRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
