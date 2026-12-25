@@ -1,0 +1,335 @@
+import {
+  applyOriginGuard,
+  getClientIp,
+  isJsonContentType,
+  readJsonBody,
+  safeLog,
+  sendError,
+  sendJson,
+  setSecurityHeaders,
+} from "../_lib/http.js";
+import { authenticateRequest } from "../_lib/auth.js";
+import {
+  enforceRateLimit,
+  setRateLimitHeaders,
+} from "../_lib/rateLimit.js";
+
+const HF_ROUTER_URL = "https://router.huggingface.co/v1/chat/completions";
+const MODEL = "meta-llama/Llama-3.1-8B-Instruct";
+
+export const MAX_JD_LENGTH = 15000;
+export const MIN_JD_LENGTH = 10;
+export const MAX_BODY_BYTES = 32 * 1024;
+export const MAX_OUTPUT_TOKENS = 800;
+export const REQUEST_TIMEOUT_MS = 15000;
+
+const MAX_CATEGORIES = 15;
+const MAX_SKILLS_PER_CATEGORY = 40;
+const MAX_SKILL_LENGTH = 80;
+const MAX_CATEGORY_LENGTH = 40;
+
+const SYSTEM_PROMPT = `You are an expert HR recruiter. Extract technical and soft skills from the job description.
+Categorize them into logical groups such as: 'Web', 'Backend', 'Mobile', 'AIML', 'Cloud/DevOps', 'Data Science', 'Soft Skills', 'Tools/Other'.
+Return ONLY a clean JSON object where keys are category names and values are arrays of skill strings.
+Example: { "Web": ["React", "HTML"], "Soft Skills": ["Leadership"] }`;
+
+function extractFirstJsonObject(text) {
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (!inString) {
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          return text.slice(start, i + 1);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Validates and normalizes the AI model response into a clean
+ * { [category]: string[] } map with strict size bounds.
+ */
+export function normalizeSkillsResponse(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return null;
+  }
+
+  const jsonCandidate = extractFirstJsonObject(rawText);
+  if (jsonCandidate) {
+    try {
+      const parsed = JSON.parse(jsonCandidate);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const normalized = {};
+        let categoryCount = 0;
+
+        for (const [rawKey, rawVal] of Object.entries(parsed)) {
+          if (categoryCount >= MAX_CATEGORIES) break;
+          const category = String(rawKey || "").trim().slice(0, MAX_CATEGORY_LENGTH);
+          if (!category || !Array.isArray(rawVal)) continue;
+
+          const seen = new Set();
+          const cleanedSkills = [];
+          for (const item of rawVal) {
+            if (cleanedSkills.length >= MAX_SKILLS_PER_CATEGORY) break;
+            if (typeof item !== "string") continue;
+            const skill = item.trim().replace(/\s+/g, " ");
+            if (
+              skill.length >= 2 &&
+              skill.length <= MAX_SKILL_LENGTH &&
+              !seen.has(skill.toLowerCase())
+            ) {
+              seen.add(skill.toLowerCase());
+              cleanedSkills.push(skill);
+            }
+          }
+
+          if (cleanedSkills.length > 0) {
+            normalized[category] = cleanedSkills;
+            categoryCount++;
+          }
+        }
+
+        if (Object.keys(normalized).length > 0) {
+          return normalized;
+        }
+      }
+    } catch {
+      // Fall through to safe line-based fallback below
+    }
+  }
+
+  // Fallback for bulleted/newline plain text responses that are still valid skill lists
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[-*•]\s+|^\d+[.)]\s+/.test(line))
+    .map((line) => line.replace(/^[-*•]\s+|^\d+[.)]\s+/, "").trim())
+    .filter((line) => line.length >= 2 && line.length <= MAX_SKILL_LENGTH);
+
+  if (lines.length > 0) {
+    const unique = [...new Set(lines)].slice(0, MAX_SKILLS_PER_CATEGORY);
+    return { "General Skills": unique };
+  }
+
+  return null;
+}
+
+export function createExtractSkillsHandler(deps = {}) {
+  return async function handler(req, res) {
+    const env = deps.env || process.env;
+    const fetchImpl = deps.fetchImpl || fetch;
+
+    setSecurityHeaders(res);
+
+    const originCheck = applyOriginGuard(req, res, env);
+    if (!originCheck.allowed) {
+      return sendError(res, 403, "FORBIDDEN_ORIGIN", "Origin not allowed.");
+    }
+
+    if (req.method === "OPTIONS") {
+      res.statusCode = 204;
+      return res.end();
+    }
+
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST, OPTIONS");
+      return sendError(res, 405, "METHOD_NOT_ALLOWED", "Only POST is allowed.");
+    }
+
+    // Authenticate caller using Firebase ID token (never trust client-supplied user IDs)
+    let authUser;
+    try {
+      authUser = await authenticateRequest(req, {
+        projectId: env.FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID,
+        fetchImpl,
+        verifyToken: deps.verifyToken,
+        certsOverride: deps.certsOverride,
+        nowSec: deps.nowSec,
+      });
+    } catch (err) {
+      return sendError(
+        res,
+        err.statusCode || 401,
+        err.code || "UNAUTHORIZED",
+        err.message || "Authentication required."
+      );
+    }
+
+    // Rate limit per verified user ID (or secondary IP fallback)
+    const rateLimitMax = Number(env.RATE_LIMIT_AI_MAX) || 10;
+    const rateLimitWindowMs = Number(env.RATE_LIMIT_WINDOW_MS) || 60 * 1000;
+    const rl = await enforceRateLimit({
+      namespace: "ai-extract-skills",
+      identifier: authUser.uid || getClientIp(req),
+      limit: rateLimitMax,
+      windowMs: rateLimitWindowMs,
+      env,
+      fetchImpl,
+      nowMs: deps.nowMs,
+    });
+    setRateLimitHeaders(res, rl);
+    if (!rl.allowed) {
+      return sendError(
+        res,
+        429,
+        "RATE_LIMITED",
+        "Too many skill extraction requests. Please try again shortly."
+      );
+    }
+
+    if (!isJsonContentType(req)) {
+      return sendError(
+        res,
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Content-Type must be application/json."
+      );
+    }
+
+    const hfToken = env.HF_TOKEN;
+    if (!hfToken || typeof hfToken !== "string" || !hfToken.trim()) {
+      safeLog("error", "ai_missing_credentials", { route: "/api/ai/extract-skills" });
+      return sendError(
+        res,
+        503,
+        "SERVICE_NOT_CONFIGURED",
+        "AI extraction service is currently unavailable."
+      );
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req, MAX_BODY_BYTES);
+    } catch (err) {
+      return sendError(
+        res,
+        err.statusCode || 400,
+        err.code || "INVALID_BODY",
+        err.message || "Invalid request payload."
+      );
+    }
+
+    if (!body || typeof body !== "object" || typeof body.jdText !== "string") {
+      return sendError(
+        res,
+        400,
+        "INVALID_PAYLOAD",
+        "Request body must include a string 'jdText' field."
+      );
+    }
+
+    const jdText = body.jdText.trim();
+    if (jdText.length < MIN_JD_LENGTH) {
+      return sendError(
+        res,
+        400,
+        "JD_TOO_SHORT",
+        `Job description must be at least ${MIN_JD_LENGTH} characters.`
+      );
+    }
+
+    if (jdText.length > MAX_JD_LENGTH) {
+      return sendError(
+        res,
+        413,
+        "JD_TOO_LARGE",
+        `Job description exceeds maximum length of ${MAX_JD_LENGTH} characters.`
+      );
+    }
+
+    try {
+      const response = await fetchImpl(HF_ROUTER_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${hfToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: MODEL,
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT },
+            { role: "user", content: jdText },
+          ],
+          max_tokens: MAX_OUTPUT_TOKENS,
+          temperature: 0,
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      if (!response.ok) {
+        safeLog("warn", "hf_upstream_error", {
+          status: response.status,
+          route: "/api/ai/extract-skills",
+        });
+        const clientStatus = response.status === 429 ? 429 : 502;
+        return sendError(
+          res,
+          clientStatus,
+          clientStatus === 429 ? "UPSTREAM_RATE_LIMITED" : "UPSTREAM_ERROR",
+          clientStatus === 429
+            ? "AI provider is busy. Please try again in a moment."
+            : "Failed to analyze job description. Please try again later."
+        );
+      }
+
+      const data = await response.json();
+      const rawContent = data?.choices?.[0]?.message?.content;
+      const skills = normalizeSkillsResponse(rawContent);
+
+      if (!skills) {
+        safeLog("warn", "hf_malformed_response", {
+          route: "/api/ai/extract-skills",
+        });
+        return sendError(
+          res,
+          502,
+          "INVALID_MODEL_RESPONSE",
+          "Could not extract structured skills from the AI response. Please try again."
+        );
+      }
+
+      return sendJson(res, 200, { skills });
+    } catch (err) {
+      const isTimeout =
+        err?.name === "TimeoutError" || err?.name === "AbortError";
+      safeLog("error", isTimeout ? "hf_timeout" : "hf_request_failed", {
+        route: "/api/ai/extract-skills",
+        errorName: err?.name || "Error",
+      });
+      return sendError(
+        res,
+        isTimeout ? 504 : 502,
+        isTimeout ? "UPSTREAM_TIMEOUT" : "UPSTREAM_ERROR",
+        isTimeout
+          ? "AI analysis timed out. Please try again."
+          : "AI extraction service encountered an error. Please try again later."
+      );
+    }
+  };
+}
+
+export default createExtractSkillsHandler();

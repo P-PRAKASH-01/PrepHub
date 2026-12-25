@@ -149,10 +149,10 @@ flowchart TD
 
 ## ⚙️ Environment Variables
 
-Create a `.env` file in the project root directory and add the following configuration:
+Copy `.env.example` to `.env` for local development, and configure the **server-only** variables in **Vercel Project Settings → Environment Variables** for production.
 
 ```env
-# Firebase Authentication Configuration
+# Client-side Firebase Configuration (public browser config)
 VITE_FIREBASE_API_KEY=your_firebase_api_key
 VITE_FIREBASE_AUTH_DOMAIN=your_project.firebaseapp.com
 VITE_FIREBASE_PROJECT_ID=your_firebase_project_id
@@ -160,18 +160,22 @@ VITE_FIREBASE_STORAGE_BUCKET=your_project.firebasestorage.app
 VITE_FIREBASE_MESSAGING_SENDER_ID=your_messaging_sender_id
 VITE_FIREBASE_APP_ID=your_firebase_app_id
 
-# Hugging Face AI API (for JD Skill Extraction)
-VITE_HF_TOKEN=hf_your_huggingface_access_token
+# Server-only API Credentials (NEVER prefix with VITE_)
+HF_TOKEN=hf_your_huggingface_access_token
+ADZUNA_APP_ID=your_adzuna_app_id
+ADZUNA_APP_KEY=your_adzuna_app_key
 
-# Adzuna Jobs Search API (for Job Board)
-VITE_ADZUNA_APP_ID=your_adzuna_app_id
-VITE_ADZUNA_APP_KEY=your_adzuna_app_key
+# Optional: shared rate limiting via Upstash Redis (recommended in production)
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
 ```
 
+> **Security Note:** `VITE_HF_TOKEN`, `VITE_ADZUNA_APP_ID`, and `VITE_ADZUNA_APP_KEY` have been removed from the frontend. All Hugging Face and Adzuna calls now go through authenticated Vercel serverless endpoints (`/api/ai/extract-skills` and `/api/jobs/search`).
+>
 > **Where to get keys:**
 > * **Firebase:** Create a project in [Firebase Console](https://console.firebase.google.com/), enable Google & Email Auth.
-> * **Hugging Face:** Generate a free User Access Token under [Hugging Face Settings](https://huggingface.co/settings/tokens).
-> * **Adzuna:** Sign up for free developer access at [Adzuna Developer Portal](https://developer.adzuna.com/).
+> * **Hugging Face:** Generate a User Access Token under [Hugging Face Settings](https://huggingface.co/settings/tokens).
+> * **Adzuna:** Sign up for developer access at [Adzuna Developer Portal](https://developer.adzuna.com/).
 
 ---
 
