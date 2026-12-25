@@ -67,10 +67,10 @@ Inspected directly from `package-lock.json`:
 
 ## 5. Verification Results
 
-- **`npm test`** (`TEST_EXIT=0`): **68 / 68 passed, 0 failed, 0 skipped** (across 7 test files)
+- **`npm test`** (`TEST_EXIT=0`, `duration_ms: 572.91`): **69 / 69 passed, 0 failed, 0 skipped** (across 7 test files)
 - **`npm run build`** (`BUILD_EXIT=0`): Clean Vite production build (`vite v8.4.6`)
 - **`npm run lint`** (`LINT_EXIT=1`): `14 problems (13 errors, 1 warning)` — 0 new issues after replacing `Buffer` with `TextEncoder` in `src/utils/storage.js`; pre-existing baseline in untouched UI files.
-- **`npm audit`** (`AUDIT_EXIT=1`): `4 high severity vulnerabilities` (exact locked chain documented in Section 4).
+- **`npm audit`** (`AUDIT_EXIT=1`): 4 affected package entries reported via the transitive chain documented in Section 4 (2 distinct advisories: 1 High, 1 Low).
 
 ---
 
@@ -81,4 +81,4 @@ Inspected directly from `package-lock.json`:
 - Rotate old Hugging Face and Adzuna credentials after verifying the deployed serverless endpoints.
 - Client-side `localStorage` is device-specific and not a security boundary against the browser/device owner.
 - Pre-existing ESLint baseline (13 errors, 1 warning) remains in untouched UI components.
-- 4 unreachable transitive high-severity advisories remain under `@grpc/grpc-js@1.9.16` until a planned `firebase@13.x` evaluation.
+- Two distinct advisories (`GHSA-m9gg-hp2v-232j` **High** and `GHSA-f596-whhp-79r4` **Low**) on `@grpc/grpc-js@1.9.16` cause `npm audit` to report 4 affected package entries through the transitive chain (`firebase@12.11.0` → `@firebase/firestore-compat@0.4.7` → `@firebase/firestore@4.13.0` → `@grpc/grpc-js@1.9.16`). PrepHub has no direct imports of Firestore or `@grpc/grpc-js`, but absolute unreachability is not claimed without full bundle/runtime tracing across all build environments. Evaluation of `firebase@13.5.1` remains deferred to a dedicated compatibility branch.
