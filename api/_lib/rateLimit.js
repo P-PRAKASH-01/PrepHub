@@ -84,7 +84,7 @@ function isValidRedisUrl(url) {
   if (typeof url !== "string" || !url.trim()) return false;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    return parsed.protocol === "https:";
   } catch {
     return false;
   }
@@ -263,7 +263,7 @@ export async function enforceRateLimit({
     }
   }
 
-  if (requireShared) {
+  if (requireShared || isProd) {
     return {
       allowed: false,
       unavailable: true,
@@ -276,14 +276,14 @@ export async function enforceRateLimit({
     };
   }
 
-  if (isProd && !warnedMemoryFallback) {
+  if (!warnedMemoryFallback) {
     warnedMemoryFallback = true;
     console.warn(
       JSON.stringify({
         level: "warn",
         event: "rate_limit_memory_fallback",
         message:
-          "Shared Redis rate-limit store not configured; per-instance memory fallback is NOT production-grade.",
+          "Shared Redis rate-limit store not configured; using local-development in-memory fallback (NOT production-grade).",
       })
     );
   }

@@ -97,8 +97,8 @@ function assertNoSecretsLeaked(rawBody) {
 
 function baseEnv(overrides = {}) {
   return {
-    NODE_ENV: "production",
-    VERCEL_ENV: "production",
+    NODE_ENV: "development",
+    VERCEL_ENV: "development",
     FIREBASE_PROJECT_ID: FAKE_PROJECT_ID,
     HF_TOKEN: FAKE_HF_TOKEN,
     ADZUNA_APP_ID: FAKE_ADZUNA_ID,

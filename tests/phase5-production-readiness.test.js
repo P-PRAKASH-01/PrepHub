@@ -298,3 +298,163 @@ test("CSP remains report-only and contains no overly broad wildcards in script-s
   assert.ok(directives.get("connect-src").includes("https://identitytoolkit.googleapis.com"));
   assert.ok(directives.get("frame-src").includes("https://accounts.google.com"));
 });
+
+test("Upstash HTTP and malformed URLs are rejected with 503 RATE_LIMIT_UNAVAILABLE", async () => {
+  for (const badUrl of [
+    "http://insecure-redis.upstash.io",
+    "ftp://redis.upstash.io",
+    "not-a-url",
+  ]) {
+    const res = createMockRes();
+    await createJobSearchHandler({
+      env: baseEnv({
+        UPSTASH_REDIS_REST_URL: badUrl,
+        UPSTASH_REDIS_REST_TOKEN: FAKE_UPSTASH_TOKEN,
+      }),
+      certsOverride: TEST_CERTS,
+      fetchImpl: async () => {
+        throw new Error("Should not call fetch for invalid Redis URL");
+      },
+    })(
+      {
+        method: "GET",
+        url: "/api/jobs/search?role=SWE&location=India",
+        headers: { authorization: `Bearer ${signJwt()}` },
+      },
+      res
+    );
+    assert.equal(res.statusCode, 503, `Expected 503 for ${badUrl}`);
+    assert.equal(res.getJson().error.code, "RATE_LIMIT_UNAVAILABLE");
+    assert.ok(!res.getRawBody().includes(FAKE_UPSTASH_TOKEN));
+  }
+});
+
+test("production fails closed without Redis while local development keeps in-memory fallback", async () => {
+  // NODE_ENV=production without Redis -> 503
+  const prodRes1 = createMockRes();
+  await createJobSearchHandler({
+    env: baseEnv({ NODE_ENV: "production", VERCEL_ENV: undefined }),
+    certsOverride: TEST_CERTS,
+  })(
+    {
+      method: "GET",
+      url: "/api/jobs/search?role=SWE&location=India",
+      headers: { authorization: `Bearer ${signJwt()}` },
+    },
+    prodRes1
+  );
+  assert.equal(prodRes1.statusCode, 503);
+  assert.equal(prodRes1.getJson().error.code, "RATE_LIMIT_UNAVAILABLE");
+
+  // VERCEL_ENV=production without Redis -> 503
+  const prodRes2 = createMockRes();
+  await createExtractSkillsHandler({
+    env: baseEnv({ NODE_ENV: "development", VERCEL_ENV: "production" }),
+    certsOverride: TEST_CERTS,
+  })(
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${signJwt()}`,
+        "content-type": "application/json",
+      },
+      body: { jdText: "Software Engineer skilled in React and Node.js." },
+    },
+    prodRes2
+  );
+  assert.equal(prodRes2.statusCode, 503);
+  assert.equal(prodRes2.getJson().error.code, "RATE_LIMIT_UNAVAILABLE");
+
+  // Local development without Redis -> 200 (memory fallback preserved)
+  const devRes = createMockRes();
+  await createJobSearchHandler({
+    env: baseEnv({ NODE_ENV: "development", VERCEL_ENV: "development" }),
+    certsOverride: TEST_CERTS,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => JSON.stringify({ results: [] }),
+    }),
+  })(
+    {
+      method: "GET",
+      url: "/api/jobs/search?role=SWE&location=India",
+      headers: { authorization: `Bearer ${signJwt()}` },
+    },
+    devRes
+  );
+  assert.equal(devRes.statusCode, 200);
+});
+
+test("AI endpoint succeeds with HTTP 200 using shared HTTPS Upstash Redis before calling Hugging Face", async () => {
+  const callOrder = [];
+  const counters = new Map();
+
+  const mockFetch = async (url, init) => {
+    if (url === `${FAKE_UPSTASH_URL}/pipeline`) {
+      callOrder.push("redis");
+      const key = JSON.parse(init.body)[0][3];
+      const next = (counters.get(key) || 0) + 1;
+      counters.set(key, next);
+      return {
+        ok: true,
+        json: async () => [{ result: [next, 60000] }],
+      };
+    }
+    if (url === "https://router.huggingface.co/v1/chat/completions") {
+      callOrder.push("huggingface");
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '{"Web":["React","TypeScript"],"Backend":["Node.js"]}',
+                },
+              },
+            ],
+          }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const res = createMockRes();
+  await createExtractSkillsHandler({
+    env: baseEnv({
+      NODE_ENV: "production",
+      VERCEL_ENV: "production",
+      REQUIRE_SHARED_RATE_LIMIT: "true",
+      UPSTASH_REDIS_REST_URL: FAKE_UPSTASH_URL,
+      UPSTASH_REDIS_REST_TOKEN: FAKE_UPSTASH_TOKEN,
+    }),
+    certsOverride: TEST_CERTS,
+    fetchImpl: mockFetch,
+  })(
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${signJwt()}`,
+        "content-type": "application/json",
+      },
+      body: { jdText: "Full-stack role requiring React, TypeScript, and Node.js." },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.getJson(), {
+    skills: {
+      Web: ["React", "TypeScript"],
+      Backend: ["Node.js"],
+    },
+  });
+  // Dual rate limit (IP + user) must execute before calling Hugging Face
+  assert.deepEqual(callOrder, ["redis", "redis", "huggingface"]);
+  assert.ok(!res.getRawBody().includes(FAKE_UPSTASH_TOKEN));
+  assert.ok(!res.getRawBody().includes(FAKE_HF_TOKEN));
+});
