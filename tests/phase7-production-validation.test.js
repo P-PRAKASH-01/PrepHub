@@ -122,3 +122,63 @@ test("vercel.json includes Cross-Origin-Opener-Policy same-origin-allow-popups",
     "same-origin-allow-popups"
   );
 });
+
+test("applyOriginGuard enforces HTTPS for allowlisted origins in production while preserving dev HTTP localhost", () => {
+  const prodEnv = {
+    NODE_ENV: "production",
+    VERCEL_ENV: "production",
+    ALLOWED_ORIGINS: "http://insecure.example.com,https://trusted.example.com/",
+  };
+
+  // HTTP explicitly allowlisted origin MUST still be rejected in production
+  const httpAllowlisted = applyOriginGuard(
+    { headers: { origin: "http://insecure.example.com", host: "api.example.com" } },
+    createMockRes(),
+    prodEnv
+  );
+  assert.equal(httpAllowlisted.allowed, false);
+
+  // HTTPS allowlisted origin (with trailing slash in config) MUST be accepted
+  const httpsRes = createMockRes();
+  const httpsAllowlisted = applyOriginGuard(
+    { headers: { origin: "https://trusted.example.com", host: "api.example.com" } },
+    httpsRes,
+    prodEnv
+  );
+  assert.equal(httpsAllowlisted.allowed, true);
+  assert.equal(
+    httpsRes.getHeader("access-control-allow-origin"),
+    "https://trusted.example.com"
+  );
+
+  // Development HTTP localhost MUST remain accepted
+  const devEnv = { NODE_ENV: "development", VERCEL_ENV: "development" };
+  const devRes = createMockRes();
+  const devLocal = applyOriginGuard(
+    { headers: { origin: "http://localhost:5173", host: "localhost:3000" } },
+    devRes,
+    devEnv
+  );
+  assert.equal(devLocal.allowed, true);
+});
+
+test("enforceRateLimit fails closed with 503 for whitespace-only Upstash env vars in production", async () => {
+  const result = await enforceRateLimit({
+    namespace: "p7-whitespace",
+    identifier: "u1",
+    limit: 5,
+    windowMs: 60000,
+    env: {
+      NODE_ENV: "production",
+      VERCEL_ENV: "production",
+      UPSTASH_REDIS_REST_URL: "   ",
+      UPSTASH_REDIS_REST_TOKEN: "   ",
+    },
+    fetchImpl: async () => {
+      throw new Error("Must not call fetch for whitespace-only Redis config");
+    },
+  });
+  assert.equal(result.allowed, false);
+  assert.equal(result.unavailable, true);
+  assert.equal(result.statusCode, 503);
+});

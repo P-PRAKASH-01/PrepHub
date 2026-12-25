@@ -83,13 +83,13 @@ export function applyOriginGuard(req, res, env = process.env) {
 
   const isProd =
     env.VERCEL_ENV === "production" || env.NODE_ENV === "production";
+  if (isProd && originUrl.protocol !== "https:") {
+    return { allowed: false };
+  }
+
   const normalizedOrigin = origin.replace(/\/+$/, "");
   const reqHost = req.headers?.host;
-  const isSameHost = Boolean(
-    reqHost &&
-      originUrl.host === reqHost &&
-      (!isProd || originUrl.protocol === "https:")
-  );
+  const isSameHost = Boolean(reqHost && originUrl.host === reqHost);
   const isListed = allowedOrigins.includes(normalizedOrigin);
 
   if (!isSameHost && !isListed) {

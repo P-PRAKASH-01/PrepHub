@@ -30,7 +30,7 @@ Phase 7 performed a targeted production security validation pass following Phase
 
 | ID | Severity | Finding | Fix |
 | :--- | :--- | :--- | :--- |
-| **P7-1** | **Low–Medium** | `applyOriginGuard()` accepted `originHost === reqHost` without enforcing `https:` in production, and `getAllowedOrigins()` did not strip trailing slashes. | Required `originUrl.protocol === "https:"` for same-host matching when `VERCEL_ENV`/`NODE_ENV === "production"`, and stripped trailing slashes in `getAllowedOrigins()`. |
+| **P7-1** | **Low–Medium** | `applyOriginGuard()` in `api/_lib/http.js` originally allowed `http://` same-host origins (and in `d5159b2` allowed `http://` origins explicitly listed in `ALLOWED_ORIGINS`) in production, and did not strip trailing slashes. | Moved `if (isProd && originUrl.protocol !== "https:") return { allowed: false };` ahead of **both** `isSameHost` and `isListed` checks, preserving HTTP `localhost` in development, and stripped trailing slashes in `getAllowedOrigins()`. |
 | **P7-2** | **Low** | `isValidRedisUrl()` permitted embedded credentials (`https://user:pass@...`), and env vars were not trimmed before building the Upstash endpoint URL or `Authorization` header. | Rejected `parsed.username || parsed.password` in `isValidRedisUrl()` and trimmed `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. |
 | **P7-3** | **Low** | `vercel.json` omitted `Cross-Origin-Opener-Policy`. | Added `Cross-Origin-Opener-Policy: same-origin-allow-popups` (protects window isolation while preserving Google OAuth popups). |
 
@@ -38,17 +38,19 @@ Phase 7 performed a targeted production security validation pass following Phase
 
 ## 4. Tests Added & Verification Results
 
-Added `tests/phase7-production-validation.test.js` (4 tests):
+Added `tests/phase7-production-validation.test.js` (6 tests):
 1. `applyOriginGuard` rejects HTTP same-host downgrade in production and accepts HTTPS.
 2. `getAllowedOrigins` normalizes trailing slashes in `ALLOWED_ORIGINS`.
 3. `enforceRateLimit` rejects credential-bearing Upstash URLs (`503`) and trims valid HTTPS URL/token cleanly.
 4. `vercel.json` includes `Cross-Origin-Opener-Policy: same-origin-allow-popups`.
+5. `applyOriginGuard` enforces HTTPS for explicitly allowlisted origins in production while preserving HTTP `localhost` in development.
+6. `enforceRateLimit` fails closed with `503` for whitespace-only Upstash env vars in production.
 
-Actual command outputs recorded after implementation in the completion report:
-- `npm test` — **73 / 73** expected (69 prior + 4 new)
-- `npm run build` — Vite production build
-- `npm run lint` — Checked against pre-existing baseline (`13 errors, 1 warning`)
-- `npm audit` — Checked against baseline (`4` affected package entries; `2` distinct advisories: `GHSA-m9gg-hp2v-232j` High, `GHSA-f596-whhp-79r4` Low on `@grpc/grpc-js@1.9.16`)
+Actual verification results:
+- **`npm test`** (`TEST_EXIT=0`, `duration_ms: 474.95`): **75 / 75 passed, 0 failed, 0 skipped** (across 8 test files)
+- **`npm run build`** (`BUILD_EXIT=0`): Passed (`vite v8.4.6`, `342ms`, `dist/assets/index-B6obV2Dk.js`, `464.41 kB`)
+- **`npm run lint`** (`LINT_EXIT=1`): `✖ 14 problems (13 errors, 1 warning)` — 0 new issues; identical pre-existing baseline in untouched UI files
+- **`npm audit`** (`AUDIT_EXIT=1`): `4` affected package entries rolled up as high; `2` distinct advisories (`GHSA-m9gg-hp2v-232j` High, `GHSA-f596-whhp-79r4` Low) on `@grpc/grpc-js@1.9.16`
 
 ---
 
