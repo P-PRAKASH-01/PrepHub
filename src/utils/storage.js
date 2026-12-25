@@ -25,6 +25,20 @@ function getStorage() {
   }
 }
 
+const DANGEROUS_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+]);
+
+function isDangerousKey(key) {
+  return typeof key !== "string" || DANGEROUS_KEYS.has(key);
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -70,7 +84,8 @@ export function validatePersistedData(key, value) {
           name = item.trim();
         } else if (isPlainObject(item) && typeof item.name === "string") {
           name = item.name.trim();
-          learned = Boolean(item.learned);
+          // Strict boolean check: only literal true marks a skill as learned
+          learned = item.learned === true;
         } else {
           continue;
         }
@@ -85,7 +100,9 @@ export function validatePersistedData(key, value) {
       if (!isPlainObject(value)) return null;
       const result = {};
       for (const [entryKey, record] of Object.entries(value)) {
-        if (!entryKey || !isPlainObject(record)) continue;
+        if (!entryKey || isDangerousKey(entryKey) || !isPlainObject(record)) {
+          continue;
+        }
         const name =
           typeof record.name === "string" && record.name.trim()
             ? record.name.trim()
@@ -119,7 +136,11 @@ export function validatePersistedData(key, value) {
       for (const job of value) {
         if (!isPlainObject(job)) continue;
         const id =
-          job.id !== undefined && job.id !== null ? String(job.id).trim() : "";
+          typeof job.id === "string"
+            ? job.id.trim()
+            : typeof job.id === "number" && Number.isFinite(job.id)
+            ? String(job.id)
+            : "";
         const title =
           typeof job.title === "string" && job.title.trim()
             ? job.title.trim()
@@ -154,13 +175,16 @@ export function validatePersistedData(key, value) {
       if (isPlainObject(value)) {
         const result = {};
         for (const [category, list] of Object.entries(value)) {
-          if (!category.trim() || !Array.isArray(list)) continue;
+          const cleanCategory = category.trim();
+          if (!cleanCategory || isDangerousKey(cleanCategory) || !Array.isArray(list)) {
+            continue;
+          }
           const cleaned = list
             .filter((s) => typeof s === "string")
             .map((s) => s.trim())
             .filter(Boolean);
           if (cleaned.length > 0) {
-            result[category.trim()] = cleaned;
+            result[cleanCategory] = cleaned;
           }
         }
         return result;

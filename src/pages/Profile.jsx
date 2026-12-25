@@ -9,6 +9,8 @@ export default function Profile() {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstallable, setIsInstallable] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
 
   // Fetch actual metrics safely
   const storedSkills = getData("skillTracker");
@@ -51,7 +53,19 @@ export default function Profile() {
   };
 
   const handleLogout = async () => {
-    await logout();
+    setLogoutError("");
+    setLoggingOut(true);
+    const result = await logout();
+    setLoggingOut(false);
+
+    if (result && result.ok === false) {
+      const msg =
+        "Sign-out could not be completed with the server. Local data was cleared—please try again or refresh.";
+      setLogoutError(msg);
+      navigate("/login", { state: { logoutError: msg } });
+      return;
+    }
+
     navigate("/login");
   };
 
@@ -112,6 +126,22 @@ export default function Profile() {
           </div>
         </div>
 
+        {logoutError && (
+          <div
+            role="alert"
+            style={{
+              background: "#FEF2F2",
+              color: "#DC2626",
+              border: "1px solid #FECACA",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              fontSize: "13px",
+            }}
+          >
+            {logoutError}
+          </div>
+        )}
+
         {/* Action Zone */}
         <div style={actionZone}>
           {isInstallable && (
@@ -119,8 +149,8 @@ export default function Profile() {
               📲 Install Desktop App
             </button>
           )}
-          <button onClick={handleLogout} style={logoutBtn}>
-            Sign Out
+          <button onClick={handleLogout} disabled={loggingOut} style={logoutBtn}>
+            {loggingOut ? "Signing Out..." : "Sign Out"}
           </button>
         </div>
       </div>

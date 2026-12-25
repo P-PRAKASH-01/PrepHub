@@ -273,3 +273,65 @@ test("getData returns validated/normalized data without crashing on corrupt stor
     "Google-1": { name: "Google-1", role: "Target Role", skills: ["DSA"] },
   });
 });
+
+test("skillTracker uses strict boolean validation for learned flag", () => {
+  const normalized = validatePersistedData("skillTracker", [
+    { name: "TrueBool", learned: true },
+    { name: "FalseBool", learned: false },
+    { name: "StringTrue", learned: "true" },
+    { name: "StringFalse", learned: "false" },
+    { name: "NumberOne", learned: 1 },
+    { name: "ObjectVal", learned: {} },
+    { name: "ArrayVal", learned: [] },
+    { name: "NullVal", learned: null },
+  ]);
+
+  assert.deepEqual(normalized, [
+    { name: "TrueBool", learned: true },
+    { name: "FalseBool", learned: false },
+    { name: "StringTrue", learned: false },
+    { name: "StringFalse", learned: false },
+    { name: "NumberOne", learned: false },
+    { name: "ObjectVal", learned: false },
+    { name: "ArrayVal", learned: false },
+    { name: "NullVal", learned: false },
+  ]);
+});
+
+test("companyTrackers and extractedSkills reject dangerous prototype keys", () => {
+  const rawCompanyJson =
+    '{"__proto__":{"name":"Evil","skills":["XSS"]},"constructor":{"name":"Bad"},"prototype":{"name":"Bad2"},"Acme":{"name":"Acme","role":"SWE","skills":["JS"]}}';
+  const normalizedCompanies = validatePersistedData(
+    "companyTrackers",
+    JSON.parse(rawCompanyJson)
+  );
+
+  assert.deepEqual(Object.keys(normalizedCompanies), ["Acme"]);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(normalizedCompanies, "__proto__"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(normalizedCompanies, "constructor"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(normalizedCompanies, "prototype"), false);
+
+  const rawExtractedJson =
+    '{"__proto__":["Bad"],"constructor":["Bad"],"Web":["React"]}';
+  const normalizedExtracted = validatePersistedData(
+    "extractedSkills",
+    JSON.parse(rawExtractedJson)
+  );
+  assert.deepEqual(Object.keys(normalizedExtracted), ["Web"]);
+  assert.deepEqual(normalizedExtracted.Web, ["React"]);
+});
+
+test("savedJobs rejects non-string/non-finite-number id values", () => {
+  const normalized = validatePersistedData("savedJobs", [
+    { id: { nested: true }, title: "" },
+    { id: Infinity, title: "" },
+    { id: NaN, title: "" },
+    { id: 42, title: "Valid Job" },
+    { id: "abc-1", title: "Another Job" },
+  ]);
+
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].id, "42");
+  assert.equal(normalized[1].id, "abc-1");
+});
