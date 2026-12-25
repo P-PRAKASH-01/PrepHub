@@ -91,19 +91,26 @@ Files inspected and modified: `api/_lib/http.js`, `api/ai/extract-skills.js`, `a
 
 ---
 
-## 7. Test Commands & Results
+## 7. Test Commands & Actual Results
 
-- **`npm test`**: Runs 5 test files (`api-security`, `storage-auth-isolation`, `auth-lifecycle`, `frontend-security`, `phase4-resilience`) — **49 / 49 passed** (exact timing recorded in completion report).
-- **`npm run build`**: Clean Vite production build.
-- **`npm run lint`**: Pre-existing 13 errors, 1 warning in untouched UI files; 0 new errors.
-- **`npm audit`**: 4 unreachable high-severity transitive advisories under unused `@firebase/firestore` → `@grpc/grpc-js`.
+- **`npm test`** (`TEST_EXIT=0`, `duration_ms: 1082.54`): **52 / 52 passed, 0 failed, 0 skipped**
+  - `tests/api-security.test.js`: 18/18 passed
+  - `tests/storage-auth-isolation.test.js`: 13/13 passed
+  - `tests/auth-lifecycle.test.js`: 5/5 passed
+  - `tests/frontend-security.test.js`: 6/6 passed
+  - `tests/phase4-resilience.test.js`: 10/10 passed
+  - *Component test coverage note:* `package.json` uses Node's built-in `node:test` with no DOM/component test library (`jsdom` / `@testing-library/react`). Therefore, `JDAnalyzer.jsx`'s `useEffect` `AbortController` unmount cleanup is **implemented and build-verified, but not independently component-tested**.
+- **`npm run build`** (`BUILD_EXIT=0`): Passed (`vite v8.4.6`, `531ms`, `dist/assets/index-c5sjY1SF.js`, `463.93 kB`).
+- **`npm run lint`** (`LINT_EXIT=1`): `✖ 14 problems (13 errors, 1 warning)` — 0 new issues; identical pre-existing baseline in untouched UI files (`Navbar.jsx`, `CompanyTracker.jsx`, `Dashboard.jsx`, `JDAnalyzer.jsx`, `JobBoard.jsx`, `Profile.jsx`, `Resources.jsx`, `SkillTracker.jsx`).
+- **`npm audit`** (`AUDIT_EXIT=1`): **4 high severity vulnerabilities** remain (unused transitive chain `firebase` → `@firebase/firestore` / `@firebase/firestore-compat` → `@grpc/grpc-js <=1.13.5`; `GHSA-m9gg-hp2v-232j`, `GHSA-f596-whhp-79r4`).
 
 ---
 
 ## 8. Remaining Risks & Recommended Next Steps
 
-1. **Configure Upstash Redis + `REQUIRE_SHARED_RATE_LIMIT=true`** in Vercel production for globally shared rate limiting (free tier available).
+1. **Production shared rate limiting is NOT yet active:** Configure `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, and `REQUIRE_SHARED_RATE_LIMIT=true` in Vercel production and verify `503` fail-closed / `429` behavior before claiming globally enforced rate limiting.
 2. **Validate CSP in Vercel Preview**, then switch `Content-Security-Policy-Report-Only` → `Content-Security-Policy`.
 3. **Rotate previously exposed HF/Adzuna credentials** once the new serverless endpoints are verified in production.
 4. **Plan Firebase v13 upgrade assessment** separately to clear the 4 unused transitive `@grpc/grpc-js` advisories.
 5. **Consider clean-up of the 13 pre-existing ESLint issues** in untouched UI components in a dedicated maintenance PR.
+6. **Optional future test improvement:** Add component-level DOM tests (e.g. `jsdom` + `@testing-library/react`) if verifying React unmount/abort behavior automatically is desired.
