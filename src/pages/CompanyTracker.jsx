@@ -153,20 +153,29 @@ export default function CompanyTracker() {
           </div>
         ) : (
           Object.entries(companies).map(([key, comp]) => {
-            const readiness = calculateReadiness(comp.skills);
+            const safeComp = comp && typeof comp === "object" ? comp : {};
+            const safeName =
+              typeof safeComp.name === "string" && safeComp.name.trim()
+                ? safeComp.name.trim()
+                : key;
+            const safeRole =
+              typeof safeComp.role === "string" && safeComp.role.trim()
+                ? safeComp.role.trim()
+                : "Target Role";
+            const companySkills = Array.isArray(safeComp.skills) ? safeComp.skills : [];
+            const readiness = calculateReadiness(companySkills);
             const status = getStatusBadge(readiness);
             const isExpanded = selectedCompany === key;
-            const companySkills = comp.skills || [];
 
             return (
               <div key={key} className="glass-card" style={companyCard(isExpanded)}>
                 {/* Top Card Row */}
                 <div style={cardTopRow}>
                   <div style={companyIdentity}>
-                    <div style={companyAvatar}>{comp.name.charAt(0).toUpperCase()}</div>
+                    <div style={companyAvatar}>{(safeName || "?").charAt(0).toUpperCase()}</div>
                     <div>
-                      <h3 style={companyNameStyle}>{comp.name}</h3>
-                      <p style={companyRole}>{comp.role}</p>
+                      <h3 style={companyNameStyle}>{safeName}</h3>
+                      <p style={companyRole}>{safeRole}</p>
                     </div>
                   </div>
 
