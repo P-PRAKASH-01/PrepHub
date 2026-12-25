@@ -83,8 +83,10 @@ export function validateRateLimitParams({ limit, windowMs }) {
 function isValidRedisUrl(url) {
   if (typeof url !== "string" || !url.trim()) return false;
   try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:";
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
   } catch {
     return false;
   }
@@ -220,9 +222,17 @@ export async function enforceRateLimit({
   validateRateLimitParams({ limit, windowMs });
 
   const safeKey = `rl:${namespace}:${hashIdentifier(identifier)}`;
-  const upstashUrl = env.UPSTASH_REDIS_REST_URL;
-  const upstashToken = env.UPSTASH_REDIS_REST_TOKEN;
-  const hasAnyRedisConfig = Boolean(upstashUrl || upstashToken);
+  const upstashUrl =
+    typeof env.UPSTASH_REDIS_REST_URL === "string"
+      ? env.UPSTASH_REDIS_REST_URL.trim()
+      : "";
+  const upstashToken =
+    typeof env.UPSTASH_REDIS_REST_TOKEN === "string"
+      ? env.UPSTASH_REDIS_REST_TOKEN.trim()
+      : "";
+  const hasAnyRedisConfig = Boolean(
+    env.UPSTASH_REDIS_REST_URL || env.UPSTASH_REDIS_REST_TOKEN
+  );
   const requireShared = env.REQUIRE_SHARED_RATE_LIMIT === "true";
   const isProd =
     env.VERCEL_ENV === "production" || env.NODE_ENV === "production";

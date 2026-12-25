@@ -112,24 +112,40 @@ flowchart TD
     D --> E[Dashboard Bento Hub]
     
     E --> F[JD Analyzer]
-    F -->|Hugging Face API| G[Llama-3.1-8B Skill Extraction]
-    G -->|Calculate Match %| H[Skill Gap Analysis]
+    F -->|Bearer ID Token| API1["POST /api/ai/extract-skills"]
+    API1 -->|Auth + Upstash Rate Limit| HF[Hugging Face Llama-3.1-8B]
+    HF -->|Validated JSON| H[Skill Gap Analysis]
     H -->|Sync Skills| I[Skill Tracker]
     H -->|Attach Company| J[Company Tracker]
     
     E --> K[Job Board]
-    K -->|Adzuna API| L[Live Job Listings]
+    K -->|Bearer ID Token| API2["GET /api/jobs/search"]
+    API2 -->|Auth + Upstash Rate Limit| ADZ[Adzuna India API]
+    ADZ -->|Sanitized Jobs| L[Live Job Listings]
     L -->|Save Job| M[Saved Opportunities]
     
     I -->|Filter Missing| N[Curated Learning Resources]
     
-    subgraph Client Storage
+    subgraph Browser ["UID-Scoped Client Storage (prephub:&lt;uid&gt;:*)"]
         I
         J
         M
         H
     end
 ```
+
+---
+
+## 🔒 Security Highlights
+
+PrepHub completed a 7-phase security rework on `Security-rework`:
+* **Server-side API proxy:** Hugging Face and Adzuna credentials live strictly in Vercel serverless functions (`api/ai/extract-skills.js`, `api/jobs/search.js`).
+* **RS256 Firebase ID token verification:** `api/_lib/auth.js` verifies signature, `aud`, `iss`, `sub`, `exp`, `iat`, and `auth_time` on every API request.
+* **Shared rate limiting & fail-closed production:** `api/_lib/rateLimit.js` enforces dual per-IP and per-user quotas via atomic Upstash Redis Lua `EVAL` (HTTPS-only URL, rejects embedded credentials, fails closed with `503` in production when Redis is missing/unavailable).
+* **UID-scoped `localStorage`:** `src/utils/storage.js` isolates data under `prephub:<uid>:<key>` with strict boolean/shape/prototype-key validation and UTF-8 byte caps (`512 KB`).
+* **Browser & deployment hardening:** `vercel.json` sets HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, and `Content-Security-Policy-Report-Only`.
+* **Safe URLs & resilience:** `src/utils/safeUrl.js` blocks unsafe schemes and credential-bearing URLs; APIs use request ID tracing (`X-Request-Id`), streaming byte limits, and safe-method-only bounded retries.
+* Full reports are available under `docs/security/`.
 
 ---
 
@@ -165,32 +181,38 @@ HF_TOKEN=hf_your_huggingface_access_token
 ADZUNA_APP_ID=your_adzuna_app_id
 ADZUNA_APP_KEY=your_adzuna_app_key
 
-# Optional: shared rate limiting via Upstash Redis (recommended in production)
-UPSTASH_REDIS_REST_URL=
-UPSTASH_REDIS_REST_TOKEN=
+# REQUIRED in production (must use https://, no embedded credentials)
+# Production fails closed (HTTP 503) if Upstash Redis is missing or unavailable
+UPSTASH_REDIS_REST_URL=https://your-instance.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your_upstash_redis_rest_token
+REQUIRE_SHARED_RATE_LIMIT=true
+
+# Optional: comma-separated HTTPS CORS/Origin allowlist in production
+ALLOWED_ORIGINS=https://preparationtool.vercel.app
 ```
 
-> **Security Note:** `VITE_HF_TOKEN`, `VITE_ADZUNA_APP_ID`, and `VITE_ADZUNA_APP_KEY` have been removed from the frontend. All Hugging Face and Adzuna calls now go through authenticated Vercel serverless endpoints (`/api/ai/extract-skills` and `/api/jobs/search`).
+> **Security Note:** `VITE_HF_TOKEN`, `VITE_ADZUNA_APP_ID`, and `VITE_ADZUNA_APP_KEY` have been removed from the frontend. All Hugging Face and Adzuna calls go through authenticated Vercel serverless endpoints (`/api/ai/extract-skills` and `/api/jobs/search`).
 >
 > **Where to get keys:**
 > * **Firebase:** Create a project in [Firebase Console](https://console.firebase.google.com/), enable Google & Email Auth.
 > * **Hugging Face:** Generate a User Access Token under [Hugging Face Settings](https://huggingface.co/settings/tokens).
 > * **Adzuna:** Sign up for developer access at [Adzuna Developer Portal](https://developer.adzuna.com/).
+> * **Upstash Redis:** Create a free Redis database at [Upstash Console](https://console.upstash.com/) for shared production rate limiting.
 
 ---
 
 ## 🚀 Getting Started
 
 ### Prerequisites
-* **Node.js:** `v18.0.0` or higher recommended
+* **Node.js:** `v20+` (tested on `v22.18.0`)
 * **Package Manager:** `npm`, `yarn`, or `pnpm`
 
 ### Installation
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/your-username/student-preparation-portal.git
-   cd student-preparation-portal
+   git clone https://github.com/P-PRAKASH-01/PrepHub.git
+   cd PrepHub
    ```
 
 2. **Install dependencies:**
@@ -199,20 +221,26 @@ UPSTASH_REDIS_REST_TOKEN=
    ```
 
 3. **Configure environment:**
-   Create `.env` using the template above and supply your API keys.
+   Copy `.env.example` to `.env` and supply your API keys.
 
 4. **Start local development server:**
    ```bash
    npm run dev
    ```
    Open [http://localhost:5173](http://localhost:5173) in your browser.
+   *(To test `/api/*` serverless routes locally, use `vercel dev`.)*
 
-5. **Build for production:**
+5. **Run automated security & regression tests:**
+   ```bash
+   npm test
+   ```
+
+6. **Build for production:**
    ```bash
    npm run build
    ```
 
-6. **Preview production build locally:**
+7. **Preview production build locally:**
    ```bash
    npm run preview
    ```
@@ -222,17 +250,28 @@ UPSTASH_REDIS_REST_TOKEN=
 ## 📁 Project Structure
 
 ```
-student-preparation-portal/
+PrepHub/
+├── api/
+│   ├── _lib/
+│   │   ├── auth.js        # RS256 Firebase ID token verification
+│   │   ├── http.js        # Origin guard, request ID, streaming limits, retry, redaction
+│   │   └── rateLimit.js   # Upstash Redis atomic rate limiter + dev fallback
+│   ├── ai/
+│   │   └── extract-skills.js # Protected POST endpoint (Hugging Face)
+│   └── jobs/
+│       └── search.js      # Protected GET endpoint (Adzuna India)
+├── docs/
+│   └── security/          # Phase 2–7 security audit reports
 ├── public/
 │   ├── icons/             # PWA app icons and logos
 │   ├── manifest.json      # Progressive Web App manifest
-│   └── sw.js              # Service Worker for offline/PWA caching
+│   └── sw.js              # Hardened shell-only Service Worker (unregistered)
 ├── src/
 │   ├── assets/            # Static media and assets
 │   ├── components/
 │   │   ├── Layout.jsx     # App shell with ambient refraction spheres
 │   │   ├── Navbar.jsx     # Floating frosted glass navigation bar
-│   │   └── ProtectedRoute.jsx # Authentication route guard
+│   │   └── ProtectedRoute.jsx # Auth route guard keyed by UID
 │   ├── context/
 │   │   └── AuthContext.jsx # Firebase Authentication context provider
 │   ├── pages/
@@ -245,16 +284,21 @@ student-preparation-portal/
 │   │   ├── Profile.jsx    # Candidate dossier & PWA installer
 │   │   └── LoginPage.jsx  # Frosted glass authentication gateway
 │   ├── utils/
-│   │   ├── aiApi.js       # Hugging Face Llama-3.1-8B integration
-│   │   ├── jobApi.js      # Adzuna job search API client
+│   │   ├── aiApi.js       # Client for /api/ai/extract-skills
+│   │   ├── authLifecycle.js # Auth/storage scope sync & safe sign-out
+│   │   ├── jobApi.js      # Client for /api/jobs/search
 │   │   ├── resources.js   # 1,000+ curated skill learning resources
-│   │   └── storage.js     # Robust localStorage persistence wrapper
+│   │   ├── safeUrl.js     # External URL validator
+│   │   └── storage.js     # UID-scoped, validated localStorage wrapper
 │   ├── App.jsx            # Main route declarations
-│   ├── firebase.js        # Firebase SDK initialization
+│   ├── firebase.js        # Firebase Auth initialization
 │   ├── index.css          # Design system tokens, glassmorphism, responsive CSS
 │   └── main.jsx           # React DOM root entry
+├── tests/                 # Automated security & regression tests (node:test)
+├── .env.example           # Safe environment variable template
 ├── index.html             # HTML entry point
 ├── package.json           # Scripts and dependencies
+├── vercel.json            # Security headers & CSP (Report-Only)
 └── vite.config.js         # Vite configuration
 ```
 
