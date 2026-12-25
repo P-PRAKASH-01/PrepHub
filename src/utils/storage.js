@@ -13,6 +13,15 @@
 
 const KEY_PREFIX = "prephub";
 const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const MAX_SERIALIZED_BYTES = 512 * 1024;
+const MAX_SKILLS_COUNT = 500;
+const MAX_COMPANIES_COUNT = 100;
+const MAX_COMPANY_SKILLS_COUNT = 100;
+const MAX_SAVED_JOBS_COUNT = 200;
+const MAX_SHORT_TEXT_LEN = 120;
+const MAX_JOB_TITLE_LEN = 200;
+const MAX_JOB_DESC_LEN = 4000;
+const MAX_LAST_JD_LEN = 20000;
 
 let activeUid = null;
 
@@ -78,12 +87,13 @@ export function validatePersistedData(key, value) {
       const seen = new Set();
       const result = [];
       for (const item of value) {
+        if (result.length >= MAX_SKILLS_COUNT) break;
         let name = "";
         let learned = false;
         if (typeof item === "string") {
-          name = item.trim();
+          name = item.trim().slice(0, MAX_SHORT_TEXT_LEN);
         } else if (isPlainObject(item) && typeof item.name === "string") {
-          name = item.name.trim();
+          name = item.name.trim().slice(0, MAX_SHORT_TEXT_LEN);
           // Strict boolean check: only literal true marks a skill as learned
           learned = item.learned === true;
         } else {
@@ -99,33 +109,36 @@ export function validatePersistedData(key, value) {
     case "companyTrackers": {
       if (!isPlainObject(value)) return null;
       const result = {};
+      let count = 0;
       for (const [entryKey, record] of Object.entries(value)) {
+        if (count >= MAX_COMPANIES_COUNT) break;
         if (!entryKey || isDangerousKey(entryKey) || !isPlainObject(record)) {
           continue;
         }
         const name =
           typeof record.name === "string" && record.name.trim()
-            ? record.name.trim()
-            : entryKey;
+            ? record.name.trim().slice(0, MAX_SHORT_TEXT_LEN)
+            : entryKey.slice(0, MAX_SHORT_TEXT_LEN);
         const role =
           typeof record.role === "string" && record.role.trim()
-            ? record.role.trim()
+            ? record.role.trim().slice(0, MAX_SHORT_TEXT_LEN)
             : "Target Role";
         const skills = Array.isArray(record.skills)
           ? [
               ...new Set(
                 record.skills
                   .filter((s) => typeof s === "string")
-                  .map((s) => s.trim())
+                  .map((s) => s.trim().slice(0, MAX_SHORT_TEXT_LEN))
                   .filter(Boolean)
               ),
-            ]
+            ].slice(0, MAX_COMPANY_SKILLS_COUNT)
           : [];
         const normalized = { name, role, skills };
         if (typeof record.addedDate === "string" && record.addedDate.trim()) {
-          normalized.addedDate = record.addedDate;
+          normalized.addedDate = record.addedDate.slice(0, 64);
         }
         result[entryKey] = normalized;
+        count++;
       }
       return result;
     }
@@ -134,16 +147,17 @@ export function validatePersistedData(key, value) {
       if (!Array.isArray(value)) return null;
       const result = [];
       for (const job of value) {
+        if (result.length >= MAX_SAVED_JOBS_COUNT) break;
         if (!isPlainObject(job)) continue;
         const id =
           typeof job.id === "string"
-            ? job.id.trim()
+            ? job.id.trim().slice(0, MAX_JOB_TITLE_LEN)
             : typeof job.id === "number" && Number.isFinite(job.id)
             ? String(job.id)
             : "";
         const title =
           typeof job.title === "string" && job.title.trim()
-            ? job.title.trim()
+            ? job.title.trim().slice(0, MAX_JOB_TITLE_LEN)
             : "";
         if (!id && !title) continue;
         result.push({
@@ -151,14 +165,16 @@ export function validatePersistedData(key, value) {
           title: title || "Untitled Role",
           company:
             typeof job.company === "string" && job.company.trim()
-              ? job.company.trim()
+              ? job.company.trim().slice(0, MAX_JOB_TITLE_LEN)
               : "Company",
           location:
             typeof job.location === "string" && job.location.trim()
-              ? job.location.trim()
+              ? job.location.trim().slice(0, MAX_JOB_TITLE_LEN)
               : "Remote",
           description:
-            typeof job.description === "string" ? job.description : "",
+            typeof job.description === "string"
+              ? job.description.slice(0, MAX_JOB_DESC_LEN)
+              : "",
           url: isSafeHttpUrl(job.url) ? job.url.trim() : "",
         });
       }
@@ -193,7 +209,8 @@ export function validatePersistedData(key, value) {
     }
 
     case "lastJD": {
-      return typeof value === "string" ? value : null;
+      if (typeof value !== "string") return null;
+      return value.slice(0, MAX_LAST_JD_LEN);
     }
 
     default:
@@ -224,6 +241,7 @@ export function getData(key) {
   try {
     const raw = storage.getItem(scopedKey);
     if (raw === null) return null;
+    if (raw.length > MAX_SERIALIZED_BYTES) return null;
     const parsed = JSON.parse(raw);
     return validatePersistedData(key, parsed);
   } catch {
@@ -240,7 +258,9 @@ export function saveData(key, value) {
   if (!scopedKey) return false;
 
   try {
-    storage.setItem(scopedKey, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    if (serialized.length > MAX_SERIALIZED_BYTES) return false;
+    storage.setItem(scopedKey, serialized);
     return true;
   } catch {
     return false;

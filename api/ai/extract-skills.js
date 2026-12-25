@@ -32,6 +32,28 @@ const MAX_SKILLS_PER_CATEGORY = 40;
 const MAX_SKILL_LENGTH = 80;
 const MAX_CATEGORY_LENGTH = 40;
 
+const DANGEROUS_CATEGORY_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+]);
+
+const UNSAFE_SCHEME_PATTERN = /^(javascript|data|vbscript|file):/i;
+
+function sanitizeGeneratedSkill(raw) {
+  if (typeof raw !== "string") return null;
+  // Strip ASCII control characters and collapse whitespace
+  // eslint-disable-next-line no-control-regex
+  const skill = raw.replace(/[\u0000-\u001F\u007F]/g, "").trim().replace(/\s+/g, " ");
+  if (skill.length < 2 || skill.length > MAX_SKILL_LENGTH) return null;
+  if (UNSAFE_SCHEME_PATTERN.test(skill)) return null;
+  return skill;
+}
+
 const SYSTEM_PROMPT = `You are an expert HR recruiter. Extract technical and soft skills from the job description.
 Categorize them into logical groups such as: 'Web', 'Backend', 'Mobile', 'AIML', 'Cloud/DevOps', 'Data Science', 'Soft Skills', 'Tools/Other'.
 Return ONLY a clean JSON object where keys are category names and values are arrays of skill strings.
@@ -89,19 +111,20 @@ export function normalizeSkillsResponse(rawText) {
         for (const [rawKey, rawVal] of Object.entries(parsed)) {
           if (categoryCount >= MAX_CATEGORIES) break;
           const category = String(rawKey || "").trim().slice(0, MAX_CATEGORY_LENGTH);
-          if (!category || !Array.isArray(rawVal)) continue;
+          if (
+            !category ||
+            DANGEROUS_CATEGORY_KEYS.has(category) ||
+            !Array.isArray(rawVal)
+          ) {
+            continue;
+          }
 
           const seen = new Set();
           const cleanedSkills = [];
           for (const item of rawVal) {
             if (cleanedSkills.length >= MAX_SKILLS_PER_CATEGORY) break;
-            if (typeof item !== "string") continue;
-            const skill = item.trim().replace(/\s+/g, " ");
-            if (
-              skill.length >= 2 &&
-              skill.length <= MAX_SKILL_LENGTH &&
-              !seen.has(skill.toLowerCase())
-            ) {
+            const skill = sanitizeGeneratedSkill(item);
+            if (skill && !seen.has(skill.toLowerCase())) {
               seen.add(skill.toLowerCase());
               cleanedSkills.push(skill);
             }
@@ -126,8 +149,8 @@ export function normalizeSkillsResponse(rawText) {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => /^[-*•]\s+|^\d+[.)]\s+/.test(line))
-    .map((line) => line.replace(/^[-*•]\s+|^\d+[.)]\s+/, "").trim())
-    .filter((line) => line.length >= 2 && line.length <= MAX_SKILL_LENGTH);
+    .map((line) => sanitizeGeneratedSkill(line.replace(/^[-*•]\s+|^\d+[.)]\s+/, "")))
+    .filter(Boolean);
 
   if (lines.length > 0) {
     const unique = [...new Set(lines)].slice(0, MAX_SKILLS_PER_CATEGORY);
