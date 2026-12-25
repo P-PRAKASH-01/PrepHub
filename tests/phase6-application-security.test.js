@@ -116,7 +116,25 @@ test("storage enforces UTF-8 byte limit on Unicode-heavy payloads (not UTF-16 co
   assert.equal(getData("lastJD"), null);
 });
 
-test("storage bounds company count, nested skill count, oversized keys, and extractedSkills", () => {
+test("storage rejects oversized company keys and corrupted records independently", () => {
+  const longKey = "K".repeat(150);
+  const input = {
+    [longKey]: { name: "TooLongKey", role: "SWE", skills: ["JS"] },
+    "bad-string": "corrupted",
+    "bad-array": ["not-an-object"],
+    "bad-null": null,
+    ValidCorp: { name: "ValidCorp", role: "SWE", skills: ["React"] },
+  };
+
+  const result = validatePersistedData("companyTrackers", input);
+  assert.deepEqual(Object.keys(result), ["ValidCorp"]);
+  assert.equal(result[longKey], undefined);
+  assert.equal(result["bad-string"], undefined);
+  assert.equal(result["bad-array"], undefined);
+  assert.equal(result["bad-null"], undefined);
+});
+
+test("storage bounds company count, nested skill count, and extractedSkills", () => {
   const companies = {};
   for (let i = 0; i < 120; i++) {
     companies[`Company-${i}`] = {
@@ -125,14 +143,10 @@ test("storage bounds company count, nested skill count, oversized keys, and extr
       skills: Array.from({ length: 130 }, (_, j) => `S-${j}`),
     };
   }
-  companies["K".repeat(150)] = { name: "TooLongKey", role: "SWE", skills: ["JS"] };
-  companies["bad-entry"] = "corrupted";
 
   const normCompanies = validatePersistedData("companyTrackers", companies);
   assert.equal(Object.keys(normCompanies).length, 100);
   assert.equal(normCompanies["Company-0"].skills.length, 100);
-  assert.equal(normCompanies["K".repeat(150)], undefined);
-  assert.equal(normCompanies["bad-entry"], undefined);
 
   const extracted = {};
   for (let i = 0; i < 20; i++) {

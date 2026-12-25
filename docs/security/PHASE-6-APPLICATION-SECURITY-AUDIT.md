@@ -52,9 +52,11 @@ Inspected directly from `package-lock.json`:
 | `@firebase/firestore-compat` | **`0.4.7`** | Transitive unused dependency (audit flags `<= 0.4.18`) |
 | `@grpc/grpc-js` | **`1.9.16`** | Transitive leaf dependency (**vulnerable range `<= 1.13.5`**) |
 
-- **NPM Audit Count:** **4 high-severity entries** (1 vulnerable leaf package + 3 parent packages reporting the same transitive dependency):
-  - `GHSA-m9gg-hp2v-232j` (High): `@grpc/grpc-js` — *In certain configurations, `getAuthContext` can return unauthorized certificates as though they were authorized.*
-  - `GHSA-f596-whhp-79r4` (High): `@grpc/grpc-js` — *Server transmits some error messages thrown by method handlers to the client in status messages.*
+- **Package Entry Count vs. Advisory Count:**
+  - `npm audit` reports **4 affected package entries** (1 vulnerable leaf package `@grpc/grpc-js@1.9.16` + 3 parent packages reporting the same transitive chain: `@firebase/firestore`, `@firebase/firestore-compat`, `firebase`). npm rolls up each parent entry's severity to the highest advisory in its chain (`high`).
+  - There are **2 distinct advisories** on `@grpc/grpc-js@1.9.16`:
+    - `GHSA-m9gg-hp2v-232j` (**High**): `@grpc/grpc-js` — *In certain configurations, `getAuthContext` can return unauthorized certificates as though they were authorized.*
+    - `GHSA-f596-whhp-79r4` (**Low**): `@grpc/grpc-js` — *Server transmits some error messages thrown by method handlers to the client in status messages.*
 - **Patched Path Reported by npm:** `npm audit fix --force` installs `firebase@13.5.1` (breaking major version upgrade).
 - **Production Reachability & Exploitability Assessment:**
   - PrepHub imports only `firebase/app` and `firebase/auth` (verified in `src/firebase.js` and `src/context/AuthContext.jsx`). Neither `@firebase/firestore` nor `@grpc/grpc-js` is imported in `src/` or `api/`.
