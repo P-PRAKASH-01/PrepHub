@@ -8,7 +8,10 @@ import {
   signOut,
 } from "firebase/auth";
 import { auth, provider } from "../firebase";
-import { setStorageScope, clearStorageScope } from "../utils/storage";
+import {
+  applyAuthStateChange,
+  performSafeSignOut,
+} from "../utils/authLifecycle";
 
 const AuthContext = createContext();
 
@@ -18,14 +21,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      // Update UID-scoped storage BEFORE exposing the user to child components
-      if (currentUser?.uid) {
-        setStorageScope(currentUser.uid);
-      } else {
-        clearStorageScope();
-      }
-      setUser(currentUser);
-      setLoading(false);
+      applyAuthStateChange(currentUser, { setUser, setLoading });
     });
     return unsubscribe;
   }, []);
@@ -36,10 +32,8 @@ export function AuthProvider({ children }) {
   const registerWithEmail = (email, password) =>
     createUserWithEmailAndPassword(auth, email, password);
   const resetPassword = (email) => sendPasswordResetEmail(auth, email);
-  const logout = async () => {
-    clearStorageScope();
-    await signOut(auth);
-  };
+  const logout = () =>
+    performSafeSignOut(() => signOut(auth), { setUser });
 
   return (
     <AuthContext.Provider

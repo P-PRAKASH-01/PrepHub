@@ -7,9 +7,12 @@
 
 ---
 
-## 1. Firebase Architecture & Data-Access Map
+## 1. Firebase Architecture & Distinction from Browser `localStorage`
 
 A full repository inspection confirmed that **Firebase Authentication is the only Firebase service used by PrepHub**.
+
+- **Firebase Authentication (`firebase/auth`)** handles user identity, login/registration (Google OAuth & Email/Password), password reset, and signed RS256 ID tokens verified by Vercel API routes (`api/_lib/auth.js`).
+- **Browser `localStorage`** stores all application data (`skillTracker`, `companyTrackers`, `savedJobs`, `extractedSkills`, `lastJD`). **This is client-side, device-specific browser storage — NOT a Firebase cloud database.** There is **no cloud synchronization** across devices or browsers.
 
 | Firebase Service | Used in Repo? | Evidence |
 | :--- | :--- | :--- |
@@ -17,98 +20,67 @@ A full repository inspection confirmed that **Firebase Authentication is the onl
 | **Cloud Firestore (`firebase/firestore`)** | **No** | 0 imports, 0 collections, 0 rules files |
 | **Realtime Database (`firebase/database`)** | **No** | 0 imports, 0 paths, 0 rules files |
 | **Firebase Storage (`firebase/storage`)** | **No** | 0 imports, 0 bucket operations (`storageBucket` is only standard app config in `src/firebase.js`) |
-| **Firebase Admin SDK / Cloud Functions** | **No** | Server endpoints in `api/` verify RS256 ID tokens via `api/_lib/auth.js` |
+| **Firebase Admin SDK / Cloud Functions** | **No** | Server endpoints verify RS256 ID tokens via `api/_lib/auth.js` |
 | **Admin / Role System / Custom Claims** | **No** | No role management, admin UI, or privileged admin endpoints exist |
 
-### Actual Persisted Data-Access Map (`localStorage`)
+### Persisted Data-Access Map (`localStorage`)
 
-All application data is persisted client-side in browser `localStorage` via `src/utils/storage.js`:
-
-| Logical Key | Scoped Key Format (After Phase 2) | Purpose | Owner | Operations |
-| :--- | :--- | :--- | :--- | :--- |
-| `skillTracker` | `prephub:<uid>:skillTracker` | User's tracked skills & mastery flags | Authenticated `uid` | Read, Write (create/update/delete item) |
-| `companyTrackers` | `prephub:<uid>:companyTrackers` | Target companies, roles, required skills | Authenticated `uid` | Read, Write |
-| `savedJobs` | `prephub:<uid>:savedJobs` | Bookmarked job listings from Adzuna | Authenticated `uid` | Read, Write |
-| `extractedSkills` | `prephub:<uid>:extractedSkills` | Latest AI-extracted categorized skills | Authenticated `uid` | Read, Write |
-| `lastJD` | `prephub:<uid>:lastJD` | Most recently pasted job description | Authenticated `uid` | Read, Write |
-
-User profile identity (`displayName`, `email`, `photoURL`, `uid`) is read exclusively from Firebase Authentication (`useAuth().user`).
-
----
-
-## 2. Vulnerabilities Discovered
-
-| ID | Severity | Vulnerability | Impact |
+| Logical Key | Scoped Key Format | Validated Shape | Owner |
 | :--- | :--- | :--- | :--- |
-| **P2-1** | **High** | **Unscoped global `localStorage` keys** (`skillTracker`, `companyTrackers`, `savedJobs`, `extractedSkills`, `lastJD`) | On a shared browser, User B logging in after User A immediately sees, modifies, or deletes User A's data. |
-| **P2-2** | **Medium** | **No auth-lifecycle storage scope or component reset on account switch / logout** | `AuthContext.logout()` did not clear any active data scope, and React route components could retain prior user state when switching accounts without a full reload. |
-| **P2-3** | **Medium** | **Unchecked `JSON.parse` & unvalidated persisted objects** | Malformed JSON or legacy entries missing `name`/`role`/`skills` crashed the entire app (observed in production/local DevTools as `TypeError: Cannot read properties of undefined (reading 'charAt')` at `Dashboard.jsx:182`). |
-| **P2-4** | **Low / Info** | **No server-side revocation check on ID tokens** | Carried over from Phase 1: `api/_lib/auth.js` verifies RS256 signature and claims locally without calling Firebase Auth's revocation endpoint; revoked/disabled tokens remain valid until `exp` (~1 hour). |
+| `skillTracker` | `prephub:<uid>:skillTracker` | `Array<{ name: string, learned: boolean }>` | Authenticated `uid` |
+| `companyTrackers` | `prephub:<uid>:companyTrackers` | `Record<string, { name, role, skills: string[], addedDate? }>` | Authenticated `uid` |
+| `savedJobs` | `prephub:<uid>:savedJobs` | `Array<{ id, title, company, location, description, url }>` | Authenticated `uid` |
+| `extractedSkills` | `prephub:<uid>:extractedSkills` | `Record<string, string[]>` or `string[]` | Authenticated `uid` |
+| `lastJD` | `prephub:<uid>:lastJD` | `string` | Authenticated `uid` |
 
 ---
 
-## 3. Corrections Implemented
+## 2. Files Actually Changed in Phase 2
 
-1. **UID-scoped storage layer (`src/utils/storage.js`)**
-   - Scopes every key under `prephub:<uid>:<key>`.
-   - Fails closed when unauthenticated (`activeUid === null`): `getData` returns `null`, `saveData` and `deleteData` return `false`.
-   - Validates UID and key segments against `^[A-Za-z0-9_.:-]+$` and blocks `..` segments.
-   - Wraps all `localStorage` reads/writes/`JSON.parse` calls in `try/catch` so corrupted or unavailable storage returns `null`/`false` instead of crashing.
-   - Exposes `clearUserData(uid)` to remove only the specified user's records.
-   - Does **not** auto-migrate legacy global keys into the next signed-in user's namespace (preventing accidental cross-user leakage).
-2. **Auth lifecycle integration (`src/context/AuthContext.jsx`)**
-   - Sets `setStorageScope(currentUser.uid)` synchronously in `onAuthStateChanged` **before** updating `user` state or rendering children.
-   - Calls `clearStorageScope()` both when `onAuthStateChanged` emits `null` and immediately at the start of `logout()`.
-3. **Account-switch state isolation (`src/components/ProtectedRoute.jsx`)**
-   - Renders `<Fragment key={user.uid}>{children}</Fragment>` so switching accounts forces a clean remount of protected pages, preventing stale in-memory React state from leaking between users.
-4. **Defensive data normalization (`src/pages/Dashboard.jsx`, `src/pages/CompanyTracker.jsx`)**
-   - Guards against missing/non-string `name`, `role`, and non-array `skills` in `companyTrackers`, preventing the `charAt` crash on legacy or malformed entries.
+- **Initial Phase 2 commit (`73fc43a`):**
+  - Modified: `src/utils/storage.js`, `src/context/AuthContext.jsx`, `src/components/ProtectedRoute.jsx`
+  - Created: `tests/storage-auth-isolation.test.js`, `docs/security/PHASE-2-FIREBASE-SECURITY-AUDIT.md`
+  - *(Note: `src/pages/Dashboard.jsx` and `src/pages/CompanyTracker.jsx` initial `charAt` fixes were already committed separately in `b6d38ad`.)*
+- **Independent Audit Corrections:**
+  - Modified: `src/utils/storage.js`, `src/context/AuthContext.jsx`, `src/pages/CompanyTracker.jsx`, `src/pages/Profile.jsx`, `src/pages/JDAnalyzer.jsx`, `tests/storage-auth-isolation.test.js`, `docs/security/PHASE-2-FIREBASE-SECURITY-AUDIT.md`
+  - Created: `src/utils/authLifecycle.js`, `tests/auth-lifecycle.test.js`
 
 ---
 
-## 4. Authorization Decisions
+## 3. Vulnerabilities Discovered & Corrected
 
-- **No fabricated Firestore / RTDB / Storage rules:** Because none of those services are used in the repository, no fake collections or unused rule files were added.
-- **No role system introduced:** PrepHub has no admin or multi-role features. All data is strictly single-owner per authenticated Firebase `uid`.
-- **Legacy unscoped keys:** Old global `localStorage` keys are intentionally ignored rather than blindly imported to avoid leaking User A's prior data to User B.
-
----
-
-## 5. Tests Added & Execution Results
-
-Added [tests/storage-auth-isolation.test.js](file:///c:/Users/Admin/OneDrive/Documents/Student%20Internship%20Portal/Student-preparation-Portal/tests/storage-auth-isolation.test.js) (8 tests) alongside Phase 1's [tests/api-security.test.js](file:///c:/Users/Admin/OneDrive/Documents/Student%20Internship%20Portal/Student-preparation-Portal/tests/api-security.test.js) (18 tests).
-
-**Note on Firebase Emulator:** No Firestore, Realtime Database, or Storage services exist in the codebase, so Firebase Database/Storage Emulator tests are **not applicable**. Isolation tests run directly against the real storage authorization module using Node's built-in test runner (`node --test`).
-
-### Executed Commands & Results
-- **`npm test`**: **26 / 26 passed** (`537.77ms`, exit code `0`):
-  - Unauthenticated user cannot read, write, or delete protected data.
-  - Authorized owner can save, read, update, and delete their own data.
-  - User A cannot read, overwrite, or delete User B's `skillTracker`, `companyTrackers`, `savedJobs`, or `lastJD`.
-  - Data is inaccessible immediately after logout (`clearStorageScope`).
-  - Legacy unscoped global keys are never leaked to newly signed-in users.
-  - Malformed JSON in storage returns `null` without crashing.
-  - Invalid UID/key segments containing `..` are rejected.
-  - `clearUserData(uid)` removes only the targeted user's records.
-  - All 18 Phase 1 API security tests continue to pass (regression).
-- **`npm run build`**: Passed (`450ms`, exit code `0`, `dist/assets/index-otinTvgO.js` `475.86 kB`).
-- **Scoped lint** (`npx eslint api tests src/utils/storage.js src/utils/aiApi.js src/utils/jobApi.js src/context/AuthContext.jsx src/components/ProtectedRoute.jsx`): Passed (`0` errors, `0` warnings, exit code `0`).
+| ID | Severity | Vulnerability | Correction |
+| :--- | :--- | :--- | :--- |
+| **P2-1** | **High** | Unscoped global `localStorage` keys leaked data between accounts on shared browsers. | Scoped keys under `prephub:<uid>:<key>`; unauthenticated access fails closed (`null`/`false`). |
+| **P2-2** | **Medium** | No auth-lifecycle storage scope clearing on logout/sign-out error, and stale React state across account switches. | Extracted `src/utils/authLifecycle.js` (`applyAuthStateChange`, `performSafeSignOut`) wired into `AuthContext.jsx`, clearing scope and user state before awaiting remote `signOut`. `ProtectedRoute.jsx` keys children by `user.uid`. |
+| **P2-3** | **Medium** | `getData()` caught JSON parse errors but did not validate parsed data shapes; consumers assumed valid nested objects/strings. | Added `validatePersistedData(key, value)` for all 5 keys (normalizing legacy valid entries, rejecting corrupt top-level shapes, stripping non-HTTP(S) URLs on `savedJobs`). Hardened `CompanyTracker.jsx`, `Profile.jsx`, `JDAnalyzer.jsx`, and `Dashboard.jsx`. |
+| **P2-4** | **Low / Info** | No server-side revocation check on ID tokens (`api/_lib/auth.js`). | Documented as remaining limitation (revoked tokens remain valid until `exp`, ~1 hour). |
 
 ---
 
-## 6. Remaining Risks & Limitations
+## 4. Security Boundaries & Legacy Data Policy
 
-1. **Client-side storage is not a security boundary against the device owner:** Anyone with direct DevTools/physical access to a browser profile can inspect `localStorage`. Real server-side multi-device persistence would require migrating to Cloud Firestore with UID-ownership security rules.
-2. **No token revocation checks in `api/_lib/auth.js`:** Revoked or disabled Firebase accounts can continue calling `/api/*` until their ID token expires (~1 hour).
-3. **Pre-existing ESLint issues:** Untouched UI files still contain pre-existing lint errors/warnings (13 errors, 1 warning from Phase 1 baseline).
-4. **Legacy local data notice:** Existing users who previously saved data under unscoped keys (`skillTracker`, `companyTrackers`, etc.) will start with a clean UID-scoped workspace after this update.
+- **UID scoping prevents accidental account-data mixing** when two users sign into the same browser profile. It does **not** prevent a browser/device owner with DevTools or OS access from inspecting or modifying `localStorage`.
+- **No cloud synchronization:** Data saved on one device or browser is not synced to other devices.
+- **Legacy global keys are intentionally NOT auto-migrated:** Old unscoped keys (`skillTracker`, `companyTrackers`, `savedJobs`, `extractedSkills`, `lastJD`) cannot be safely attributed to a specific Firebase `uid`, so they are never imported into the next signed-in user's workspace.
 
 ---
 
-## 7. Manual Firebase Console Configuration Recommended
+## 5. Tests & Verification
 
-If your Firebase project has unused services enabled by default, lock them down or disable them in the Firebase Console:
-- **Cloud Firestore** (if enabled): deploy deny-all rules (`allow read, write: if false;`).
-- **Realtime Database** (if enabled): set `{ "rules": { ".read": false, ".write": false } }`.
-- **Cloud Storage** (if enabled): deploy deny-all rules (`allow read, write: if false;`).
-- **Firebase Auth**: review authorized domains (keep only production and necessary localhost/preview domains) and enable email verification enforcement if desired.
+- **`npm test`** runs 3 test files (33 tests total):
+  - `tests/api-security.test.js` (18 tests — Phase 1 API & JWT regression)
+  - `tests/storage-auth-isolation.test.js` (10 tests — UID isolation, shape validation, malformed JSON, traversal rejection, `clearUserData`)
+  - `tests/auth-lifecycle.test.js` (5 tests — initial unauthenticated state, auth UID assignment ordering, logout scope clearing, User A → User B switch boundary, `signOut` failure consistency)
+- **Firebase Emulator:** Not applicable because Firestore, Realtime Database, and Firebase Storage are not used in this repository.
+- **Note on React lifecycle tests:** `tests/auth-lifecycle.test.js` exercises the real `applyAuthStateChange` and `performSafeSignOut` logic used by `AuthContext.jsx` with a mock Firebase Auth emitter (not a mounted browser DOM tree).
+
+---
+
+## 6. Manual Firebase Console Recommendations
+
+If unused services are enabled in your Firebase project:
+- **Cloud Firestore:** set deny-all (`allow read, write: if false;`) or disable.
+- **Realtime Database:** set `{ "rules": { ".read": false, ".write": false } }` or disable.
+- **Cloud Storage:** set deny-all (`allow read, write: if false;`) or disable.
+- **Firebase Auth:** keep only production, preview, and localhost entries in Authorized Domains.

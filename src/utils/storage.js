@@ -1,10 +1,14 @@
 /**
- * UID-scoped localStorage wrapper for PrepHub.
+ * UID-scoped localStorage wrapper for PrepHub with per-key shape validation.
  *
- * All user data is isolated under `prephub:<uid>:<key>` so multiple accounts
- * sharing the same browser never read, overwrite, or delete each other's data.
- * Unauthenticated access (no active UID scope) fails closed: reads return null,
- * writes and deletes are rejected.
+ * - All user data is isolated under `prephub:<uid>:<key>` so multiple accounts
+ *   sharing the same browser do not accidentally read, overwrite, or delete
+ *   each other's data.
+ * - Note: Browser localStorage is NOT a security boundary against the browser
+ *   or device owner (who can inspect storage via DevTools). It is also
+ *   device-specific with no cloud synchronization.
+ * - Unauthenticated access (no active UID scope) fails closed: reads return
+ *   null, writes and deletes return false.
  */
 
 const KEY_PREFIX = "prephub";
@@ -19,6 +23,10 @@ function getStorage() {
   } catch {
     return null;
   }
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function isValidSegment(value) {
@@ -38,6 +46,137 @@ function buildScopedKey(uid, key) {
   return `${KEY_PREFIX}:${uid}:${key}`;
 }
 
+function isSafeHttpUrl(url) {
+  return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+}
+
+/**
+ * Validates and safely normalizes persisted application data per key.
+ * Preserves valid user data and drops only invalid/corrupt entries.
+ * Returns null if the top-level structure is unexpected.
+ */
+export function validatePersistedData(key, value) {
+  if (value === null || value === undefined) return null;
+
+  switch (key) {
+    case "skillTracker": {
+      if (!Array.isArray(value)) return null;
+      const seen = new Set();
+      const result = [];
+      for (const item of value) {
+        let name = "";
+        let learned = false;
+        if (typeof item === "string") {
+          name = item.trim();
+        } else if (isPlainObject(item) && typeof item.name === "string") {
+          name = item.name.trim();
+          learned = Boolean(item.learned);
+        } else {
+          continue;
+        }
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        result.push({ name, learned });
+      }
+      return result;
+    }
+
+    case "companyTrackers": {
+      if (!isPlainObject(value)) return null;
+      const result = {};
+      for (const [entryKey, record] of Object.entries(value)) {
+        if (!entryKey || !isPlainObject(record)) continue;
+        const name =
+          typeof record.name === "string" && record.name.trim()
+            ? record.name.trim()
+            : entryKey;
+        const role =
+          typeof record.role === "string" && record.role.trim()
+            ? record.role.trim()
+            : "Target Role";
+        const skills = Array.isArray(record.skills)
+          ? [
+              ...new Set(
+                record.skills
+                  .filter((s) => typeof s === "string")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              ),
+            ]
+          : [];
+        const normalized = { name, role, skills };
+        if (typeof record.addedDate === "string" && record.addedDate.trim()) {
+          normalized.addedDate = record.addedDate;
+        }
+        result[entryKey] = normalized;
+      }
+      return result;
+    }
+
+    case "savedJobs": {
+      if (!Array.isArray(value)) return null;
+      const result = [];
+      for (const job of value) {
+        if (!isPlainObject(job)) continue;
+        const id =
+          job.id !== undefined && job.id !== null ? String(job.id).trim() : "";
+        const title =
+          typeof job.title === "string" && job.title.trim()
+            ? job.title.trim()
+            : "";
+        if (!id && !title) continue;
+        result.push({
+          id: id || title,
+          title: title || "Untitled Role",
+          company:
+            typeof job.company === "string" && job.company.trim()
+              ? job.company.trim()
+              : "Company",
+          location:
+            typeof job.location === "string" && job.location.trim()
+              ? job.location.trim()
+              : "Remote",
+          description:
+            typeof job.description === "string" ? job.description : "",
+          url: isSafeHttpUrl(job.url) ? job.url.trim() : "",
+        });
+      }
+      return result;
+    }
+
+    case "extractedSkills": {
+      if (Array.isArray(value)) {
+        return value
+          .filter((s) => typeof s === "string")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+      if (isPlainObject(value)) {
+        const result = {};
+        for (const [category, list] of Object.entries(value)) {
+          if (!category.trim() || !Array.isArray(list)) continue;
+          const cleaned = list
+            .filter((s) => typeof s === "string")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (cleaned.length > 0) {
+            result[category.trim()] = cleaned;
+          }
+        }
+        return result;
+      }
+      return null;
+    }
+
+    case "lastJD": {
+      return typeof value === "string" ? value : null;
+    }
+
+    default:
+      return value;
+  }
+}
+
 export function setStorageScope(uid) {
   activeUid = isValidSegment(uid) ? uid : null;
 }
@@ -50,7 +189,7 @@ export function clearStorageScope() {
   activeUid = null;
 }
 
-// Get data from localStorage for the currently authenticated user
+// Get validated data from localStorage for the currently authenticated user
 export function getData(key) {
   const storage = getStorage();
   if (!storage || !activeUid) return null;
@@ -61,7 +200,8 @@ export function getData(key) {
   try {
     const raw = storage.getItem(scopedKey);
     if (raw === null) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return validatePersistedData(key, parsed);
   } catch {
     return null;
   }
@@ -83,7 +223,7 @@ export function saveData(key, value) {
   }
 }
 
-// Delete data from localStorage for the currently authenticated user
+// Delete data to localStorage for the currently authenticated user
 export function deleteData(key) {
   const storage = getStorage();
   if (!storage || !activeUid) return false;

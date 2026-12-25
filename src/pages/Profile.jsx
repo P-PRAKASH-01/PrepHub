@@ -10,11 +10,16 @@ export default function Profile() {
   const [isInstallable, setIsInstallable] = useState(false);
   const [imgError, setImgError] = useState(false);
 
-  // Fetch actual metrics
-  const skills = getData("skillTracker") || [];
-  const learnedCount = skills.filter((s) => (typeof s === "string" ? false : s.learned)).length;
-  const companies = Object.keys(getData("companyTrackers") || {}).length;
-  const savedJobs = (getData("savedJobs") || []).length;
+  // Fetch actual metrics safely
+  const storedSkills = getData("skillTracker");
+  const skills = Array.isArray(storedSkills) ? storedSkills : [];
+  const learnedCount = skills.filter((s) => s && typeof s === "object" && Boolean(s.learned)).length;
+  const storedCompanies = getData("companyTrackers");
+  const companies = storedCompanies && typeof storedCompanies === "object" && !Array.isArray(storedCompanies)
+    ? Object.keys(storedCompanies).length
+    : 0;
+  const storedJobs = getData("savedJobs");
+  const savedJobs = Array.isArray(storedJobs) ? storedJobs.length : 0;
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e) => {

@@ -22,21 +22,29 @@ export default function JDAnalyzer() {
   }, [toast]);
 
   const learnedSkillNames = useMemo(() => {
-    return new Set(userSkills.filter((s) => s.learned).map((s) => s.name.toLowerCase()));
+    return new Set(
+      userSkills
+        .filter((s) => s && typeof s.name === "string" && s.learned)
+        .map((s) => s.name.toLowerCase())
+    );
   }, [userSkills]);
 
   const allExtractedSkills = useMemo(() => {
     if (!skills) return [];
-    if (Array.isArray(skills)) return skills;
-    return Object.values(skills).flat();
+    if (Array.isArray(skills)) return skills.filter((s) => typeof s === "string" || (s && typeof s.name === "string"));
+    if (typeof skills !== "object") return [];
+    return Object.values(skills)
+      .filter(Array.isArray)
+      .flat()
+      .filter((s) => typeof s === "string" || (s && typeof s.name === "string"));
   }, [skills]);
 
   const matchMetrics = useMemo(() => {
     if (allExtractedSkills.length === 0) return { matched: 0, missing: 0, pct: 0 };
     let matched = 0;
     allExtractedSkills.forEach((sk) => {
-      const name = typeof sk === "string" ? sk : sk.name;
-      if (learnedSkillNames.has(name.toLowerCase())) matched++;
+      const name = typeof sk === "string" ? sk : sk?.name;
+      if (typeof name === "string" && learnedSkillNames.has(name.toLowerCase())) matched++;
     });
     const missing = allExtractedSkills.length - matched;
     const pct = Math.round((matched / allExtractedSkills.length) * 100);

@@ -9,6 +9,7 @@ import {
   getStorageScope,
   saveData,
   setStorageScope,
+  validatePersistedData,
 } from "../src/utils/storage.js";
 
 function createMockLocalStorage() {
@@ -96,7 +97,14 @@ test("User A cannot read, overwrite, or delete User B's private records", () => 
     comp1: { name: "Acme", role: "SWE", skills: ["Go"] },
   });
   assert.deepEqual(getData("savedJobs"), [
-    { id: "job-1", title: "Backend Engineer" },
+    {
+      id: "job-1",
+      title: "Backend Engineer",
+      company: "Company",
+      location: "Remote",
+      description: "",
+      url: "",
+    },
   ]);
   assert.equal(getData("lastJD"), "Private job description for User B");
 });
@@ -163,4 +171,105 @@ test("clearUserData removes only the targeted user's records", () => {
 
   setStorageScope("uid_bob");
   assert.deepEqual(getData("skillTracker"), [{ name: "Python", learned: true }]);
+});
+
+test("validatePersistedData normalizes valid records and rejects invalid top-level structures", () => {
+  // skillTracker
+  assert.equal(validatePersistedData("skillTracker", "not-an-array"), null);
+  assert.deepEqual(
+    validatePersistedData("skillTracker", [
+      "React",
+      { name: "react", learned: true },
+      { name: "Node.js", learned: true },
+      null,
+      42,
+      { name: "   " },
+    ]),
+    [
+      { name: "React", learned: false },
+      { name: "Node.js", learned: true },
+    ]
+  );
+
+  // companyTrackers
+  assert.equal(validatePersistedData("companyTrackers", ["bad"]), null);
+  assert.deepEqual(
+    validatePersistedData("companyTrackers", {
+      legacyKey: { skills: ["SQL", 123, "  SQL  ", ""] },
+      goodKey: { name: "Acme", role: "SWE", skills: ["Go"], addedDate: "2026-01-01" },
+      corruptKey: "not-an-object",
+    }),
+    {
+      legacyKey: { name: "legacyKey", role: "Target Role", skills: ["SQL"] },
+      goodKey: {
+        name: "Acme",
+        role: "SWE",
+        skills: ["Go"],
+        addedDate: "2026-01-01",
+      },
+    }
+  );
+
+  // savedJobs
+  assert.equal(validatePersistedData("savedJobs", {}), null);
+  assert.deepEqual(
+    validatePersistedData("savedJobs", [
+      null,
+      {},
+      { id: 101, title: "Frontend Intern", url: "javascript:alert(1)" },
+      { id: "102", title: "SWE", company: "Corp", url: "https://example.com/job" },
+    ]),
+    [
+      {
+        id: "101",
+        title: "Frontend Intern",
+        company: "Company",
+        location: "Remote",
+        description: "",
+        url: "",
+      },
+      {
+        id: "102",
+        title: "SWE",
+        company: "Corp",
+        location: "Remote",
+        description: "",
+        url: "https://example.com/job",
+      },
+    ]
+  );
+
+  // extractedSkills
+  assert.equal(validatePersistedData("extractedSkills", 12345), null);
+  assert.deepEqual(
+    validatePersistedData("extractedSkills", {
+      Web: ["React", 99, " "],
+      Empty: [null],
+    }),
+    { Web: ["React"] }
+  );
+  assert.deepEqual(
+    validatePersistedData("extractedSkills", ["Python", null, "SQL"]),
+    ["Python", "SQL"]
+  );
+
+  // lastJD
+  assert.equal(validatePersistedData("lastJD", { text: "oops" }), null);
+  assert.equal(validatePersistedData("lastJD", "Valid JD text"), "Valid JD text");
+});
+
+test("getData returns validated/normalized data without crashing on corrupt stored shapes", () => {
+  setStorageScope("uid_alice");
+  mockStorage.setItem("prephub:uid_alice:skillTracker", JSON.stringify({ bad: true }));
+  mockStorage.setItem("prephub:uid_alice:lastJD", JSON.stringify(999));
+  mockStorage.setItem(
+    "prephub:uid_alice:companyTrackers",
+    JSON.stringify({ "Google-1": { skills: ["DSA", null] } })
+  );
+
+  assert.equal(getData("skillTracker"), null);
+  assert.equal(getData("lastJD"), null);
+  assert.deepEqual(getData("companyTrackers"), {
+    "Google-1": { name: "Google-1", role: "Target Role", skills: ["DSA"] },
+  });
 });
