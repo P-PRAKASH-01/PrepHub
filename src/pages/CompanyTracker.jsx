@@ -32,29 +32,51 @@ export default function CompanyTracker() {
   };
 
   const addSkillToCompany = (companyKey, skillName) => {
-    if (!skillName || !skillName.trim()) return;
+    if (!skillName || typeof skillName !== "string" || !skillName.trim()) return;
+    if (!companies[companyKey] || typeof companies[companyKey] !== "object") return;
     const cleanName = skillName.trim();
-    const updatedCompanies = { ...companies };
-    if (!updatedCompanies[companyKey].skills) updatedCompanies[companyKey].skills = [];
+    const existingCompany = companies[companyKey];
+    const currentSkills = Array.isArray(existingCompany.skills)
+      ? existingCompany.skills.filter((s) => typeof s === "string")
+      : [];
 
-    if (!updatedCompanies[companyKey].skills.includes(cleanName)) {
-      updatedCompanies[companyKey].skills.push(cleanName);
+    if (!currentSkills.some((s) => s.toLowerCase() === cleanName.toLowerCase())) {
+      const updatedCompanies = {
+        ...companies,
+        [companyKey]: {
+          ...existingCompany,
+          skills: [...currentSkills, cleanName],
+        },
+      };
       setCompanies(updatedCompanies);
       saveData("companyTrackers", updatedCompanies);
 
-      // Sync to global tracker
+      // Sync to global tracker safely
       const globalSkills = getData("skillTracker") || [];
-      if (!globalSkills.find((s) => (typeof s === "string" ? s : s.name).toLowerCase() === cleanName.toLowerCase())) {
-        const updatedGlobal = [...globalSkills, { name: cleanName, learned: false }];
-        saveData("skillTracker", updatedGlobal);
+      const existsGlobally = globalSkills.some((s) => {
+        const name = typeof s === "string" ? s : s?.name;
+        return typeof name === "string" && name.toLowerCase() === cleanName.toLowerCase();
+      });
+      if (!existsGlobally) {
+        saveData("skillTracker", [...globalSkills, { name: cleanName, learned: false }]);
       }
     }
     setCustomSkillInput("");
   };
 
   const removeSkillFromCompany = (companyKey, skillName) => {
-    const updatedCompanies = { ...companies };
-    updatedCompanies[companyKey].skills = updatedCompanies[companyKey].skills.filter((s) => s !== skillName);
+    if (!companies[companyKey] || typeof companies[companyKey] !== "object") return;
+    const existingCompany = companies[companyKey];
+    const currentSkills = Array.isArray(existingCompany.skills)
+      ? existingCompany.skills.filter((s) => typeof s === "string")
+      : [];
+    const updatedCompanies = {
+      ...companies,
+      [companyKey]: {
+        ...existingCompany,
+        skills: currentSkills.filter((s) => s !== skillName),
+      },
+    };
     setCompanies(updatedCompanies);
     saveData("companyTrackers", updatedCompanies);
   };
@@ -69,12 +91,17 @@ export default function CompanyTracker() {
   };
 
   const calculateReadiness = (companySkills) => {
-    if (!companySkills || companySkills.length === 0) return 0;
-    const learnedSkills = companySkills.filter((name) => {
-      const s = skills.find((obj) => (typeof obj === "string" ? obj : obj.name).toLowerCase() === name.toLowerCase());
-      return s && (typeof s === "string" ? false : s.learned);
+    if (!Array.isArray(companySkills) || companySkills.length === 0) return 0;
+    const validSkills = companySkills.filter((name) => typeof name === "string" && name.trim());
+    if (validSkills.length === 0) return 0;
+    const learnedSkills = validSkills.filter((name) => {
+      const s = skills.find((obj) => {
+        const skillName = typeof obj === "string" ? obj : obj?.name;
+        return typeof skillName === "string" && skillName.toLowerCase() === name.toLowerCase();
+      });
+      return Boolean(s && typeof s === "object" && s.learned);
     });
-    return Math.round((learnedSkills.length / companySkills.length) * 100);
+    return Math.round((learnedSkills.length / validSkills.length) * 100);
   };
 
   const getStatusBadge = (ready) => {
@@ -153,20 +180,29 @@ export default function CompanyTracker() {
           </div>
         ) : (
           Object.entries(companies).map(([key, comp]) => {
-            const readiness = calculateReadiness(comp.skills);
+            const safeComp = comp && typeof comp === "object" ? comp : {};
+            const safeName =
+              typeof safeComp.name === "string" && safeComp.name.trim()
+                ? safeComp.name.trim()
+                : key;
+            const safeRole =
+              typeof safeComp.role === "string" && safeComp.role.trim()
+                ? safeComp.role.trim()
+                : "Target Role";
+            const companySkills = Array.isArray(safeComp.skills) ? safeComp.skills : [];
+            const readiness = calculateReadiness(companySkills);
             const status = getStatusBadge(readiness);
             const isExpanded = selectedCompany === key;
-            const companySkills = comp.skills || [];
 
             return (
               <div key={key} className="glass-card" style={companyCard(isExpanded)}>
                 {/* Top Card Row */}
                 <div style={cardTopRow}>
                   <div style={companyIdentity}>
-                    <div style={companyAvatar}>{comp.name.charAt(0).toUpperCase()}</div>
+                    <div style={companyAvatar}>{(safeName || "?").charAt(0).toUpperCase()}</div>
                     <div>
-                      <h3 style={companyNameStyle}>{comp.name}</h3>
-                      <p style={companyRole}>{comp.role}</p>
+                      <h3 style={companyNameStyle}>{safeName}</h3>
+                      <p style={companyRole}>{safeRole}</p>
                     </div>
                   </div>
 
@@ -223,9 +259,14 @@ export default function CompanyTracker() {
                       </p>
                     ) : (
                       <div style={skillTagCloud}>
-                        {companySkills.map((skName) => {
-                          const sObj = skills.find((s) => (typeof s === "string" ? s : s.name).toLowerCase() === skName.toLowerCase());
-                          const isLearned = sObj && (typeof sObj === "string" ? false : sObj.learned);
+                        {companySkills
+                          .filter((skName) => typeof skName === "string" && skName.trim())
+                          .map((skName) => {
+                            const sObj = skills.find((s) => {
+                              const name = typeof s === "string" ? s : s?.name;
+                              return typeof name === "string" && name.toLowerCase() === skName.toLowerCase();
+                            });
+                            const isLearned = Boolean(sObj && typeof sObj === "object" && sObj.learned);
 
                           return (
                             <span key={skName} style={isLearned ? tagLearned : tagUnlearned}>

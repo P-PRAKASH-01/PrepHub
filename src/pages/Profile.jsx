@@ -9,12 +9,19 @@ export default function Profile() {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstallable, setIsInstallable] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
 
-  // Fetch actual metrics
-  const skills = getData("skillTracker") || [];
-  const learnedCount = skills.filter((s) => (typeof s === "string" ? false : s.learned)).length;
-  const companies = Object.keys(getData("companyTrackers") || {}).length;
-  const savedJobs = (getData("savedJobs") || []).length;
+  // Fetch actual metrics safely
+  const storedSkills = getData("skillTracker");
+  const skills = Array.isArray(storedSkills) ? storedSkills : [];
+  const learnedCount = skills.filter((s) => s && typeof s === "object" && Boolean(s.learned)).length;
+  const storedCompanies = getData("companyTrackers");
+  const companies = storedCompanies && typeof storedCompanies === "object" && !Array.isArray(storedCompanies)
+    ? Object.keys(storedCompanies).length
+    : 0;
+  const storedJobs = getData("savedJobs");
+  const savedJobs = Array.isArray(storedJobs) ? storedJobs.length : 0;
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e) => {
@@ -46,7 +53,19 @@ export default function Profile() {
   };
 
   const handleLogout = async () => {
-    await logout();
+    setLogoutError("");
+    setLoggingOut(true);
+    const result = await logout();
+    setLoggingOut(false);
+
+    if (result && result.ok === false) {
+      const msg =
+        "Sign-out could not be completed with the server. Local data was cleared—please try again or refresh.";
+      setLogoutError(msg);
+      navigate("/login", { state: { logoutError: msg } });
+      return;
+    }
+
     navigate("/login");
   };
 
@@ -107,6 +126,22 @@ export default function Profile() {
           </div>
         </div>
 
+        {logoutError && (
+          <div
+            role="alert"
+            style={{
+              background: "#FEF2F2",
+              color: "#DC2626",
+              border: "1px solid #FECACA",
+              borderRadius: "10px",
+              padding: "10px 14px",
+              fontSize: "13px",
+            }}
+          >
+            {logoutError}
+          </div>
+        )}
+
         {/* Action Zone */}
         <div style={actionZone}>
           {isInstallable && (
@@ -114,8 +149,8 @@ export default function Profile() {
               📲 Install Desktop App
             </button>
           )}
-          <button onClick={handleLogout} style={logoutBtn}>
-            Sign Out
+          <button onClick={handleLogout} disabled={loggingOut} style={logoutBtn}>
+            {loggingOut ? "Signing Out..." : "Sign Out"}
           </button>
         </div>
       </div>

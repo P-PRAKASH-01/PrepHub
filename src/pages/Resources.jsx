@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { getData } from "../utils/storage";
 import { getResourcesForSkill } from "../utils/resources";
+import { getSafeExternalUrl } from "../utils/safeUrl";
 
 export default function Resources() {
   const [skills] = useState(() => {
@@ -87,11 +88,13 @@ export default function Resources() {
                 </div>
 
                 <div className="resources-responsive-grid">
-                  {resList.map((res, i) => (
+                  {resList
+                    .filter((res) => Boolean(getSafeExternalUrl(res?.url)))
+                    .map((res, i) => (
                     <a
-                      href={res.url}
+                      href={getSafeExternalUrl(res.url)}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       key={i}
                       className="glass-card"
                       style={resourceCard}

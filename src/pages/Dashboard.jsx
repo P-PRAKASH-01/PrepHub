@@ -31,15 +31,25 @@ export default function Dashboard() {
   const readinessScore = totalSkills > 0 ? Math.round((learnedSkills / totalSkills) * 100) : 0;
 
   const companyList = Object.entries(companies).map(([key, data]) => {
-    const compSkills = data.skills || [];
+    const safeData = data && typeof data === "object" ? data : {};
+    const compSkills = Array.isArray(safeData.skills) ? safeData.skills : [];
+    const safeName =
+      typeof safeData.name === "string" && safeData.name.trim()
+        ? safeData.name.trim()
+        : key;
+    const safeRole =
+      typeof safeData.role === "string" && safeData.role.trim()
+        ? safeData.role.trim()
+        : "Target Role";
     const matched = compSkills.filter((sk) =>
+      typeof sk === "string" &&
       skills.some((s) => s.name.toLowerCase() === sk.toLowerCase() && s.learned)
     ).length;
     const compReadiness = compSkills.length > 0 ? Math.round((matched / compSkills.length) * 100) : 0;
     return {
       key,
-      name: data.name,
-      role: data.role,
+      name: safeName,
+      role: safeRole,
       skillsCount: compSkills.length,
       matchedCount: matched,
       readiness: compReadiness,
@@ -179,7 +189,7 @@ export default function Dashboard() {
               <div style={companyListWrapper}>
                 {companyList.slice(0, 4).map((comp) => (
                   <div key={comp.key} style={companyItemRow} onClick={() => navigate("/companies")}>
-                    <div style={compAvatar}>{comp.name.charAt(0).toUpperCase()}</div>
+                    <div style={compAvatar}>{(comp.name || "?").charAt(0).toUpperCase()}</div>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={compTitleRow}>
                         <span style={compName}>{comp.name}</span>

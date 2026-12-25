@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { saveData, getData } from "../utils/storage";
 import { extractSkills } from "../utils/aiApi";
 
@@ -22,21 +22,29 @@ export default function JDAnalyzer() {
   }, [toast]);
 
   const learnedSkillNames = useMemo(() => {
-    return new Set(userSkills.filter((s) => s.learned).map((s) => s.name.toLowerCase()));
+    return new Set(
+      userSkills
+        .filter((s) => s && typeof s.name === "string" && s.learned)
+        .map((s) => s.name.toLowerCase())
+    );
   }, [userSkills]);
 
   const allExtractedSkills = useMemo(() => {
     if (!skills) return [];
-    if (Array.isArray(skills)) return skills;
-    return Object.values(skills).flat();
+    if (Array.isArray(skills)) return skills.filter((s) => typeof s === "string" || (s && typeof s.name === "string"));
+    if (typeof skills !== "object") return [];
+    return Object.values(skills)
+      .filter(Array.isArray)
+      .flat()
+      .filter((s) => typeof s === "string" || (s && typeof s.name === "string"));
   }, [skills]);
 
   const matchMetrics = useMemo(() => {
     if (allExtractedSkills.length === 0) return { matched: 0, missing: 0, pct: 0 };
     let matched = 0;
     allExtractedSkills.forEach((sk) => {
-      const name = typeof sk === "string" ? sk : sk.name;
-      if (learnedSkillNames.has(name.toLowerCase())) matched++;
+      const name = typeof sk === "string" ? sk : sk?.name;
+      if (typeof name === "string" && learnedSkillNames.has(name.toLowerCase())) matched++;
     });
     const missing = allExtractedSkills.length - matched;
     const pct = Math.round((matched / allExtractedSkills.length) * 100);
@@ -48,20 +56,47 @@ export default function JDAnalyzer() {
     setTimeout(() => setToast(null), 3500);
   };
 
+  const analyzeRequestIdRef = useRef(0);
+  const analyzeAbortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      analyzeAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleAnalyze = async () => {
-    if (!jdText.trim()) return;
+    if (!jdText.trim() || loading) return;
+
+    if (analyzeAbortRef.current) {
+      analyzeAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+
+    const requestId = ++analyzeRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
-      const extracted = await extractSkills(jdText);
+      const extracted = await extractSkills(jdText, { signal: controller.signal });
+      if (requestId !== analyzeRequestIdRef.current) return;
       setSkills(extracted);
       saveData("extractedSkills", extracted);
       saveData("lastJD", jdText);
       showToast("Skills successfully extracted!");
     } catch (err) {
-      setError(err.message || "Failed to analyze JD. Please verify your API key or network.");
+      if (err?.name === "AbortError" || requestId !== analyzeRequestIdRef.current) {
+        return;
+      }
+      setError(
+        err?.status
+          ? err.message
+          : "Failed to analyze job description. Please check your connection and try again."
+      );
     } finally {
-      setLoading(false);
+      if (requestId === analyzeRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 

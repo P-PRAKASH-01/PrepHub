@@ -8,6 +8,10 @@ import {
   signOut,
 } from "firebase/auth";
 import { auth, provider } from "../firebase";
+import {
+  applyAuthStateChange,
+  performSafeSignOut,
+} from "../utils/authLifecycle";
 
 const AuthContext = createContext();
 
@@ -17,8 +21,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setLoading(false);
+      applyAuthStateChange(currentUser, { setUser, setLoading });
     });
     return unsubscribe;
   }, []);
@@ -29,7 +32,8 @@ export function AuthProvider({ children }) {
   const registerWithEmail = (email, password) =>
     createUserWithEmailAndPassword(auth, email, password);
   const resetPassword = (email) => sendPasswordResetEmail(auth, email);
-  const logout = () => signOut(auth);
+  const logout = () =>
+    performSafeSignOut(() => signOut(auth), { setUser });
 
   return (
     <AuthContext.Provider

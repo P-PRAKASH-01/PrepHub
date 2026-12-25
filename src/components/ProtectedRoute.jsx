@@ -1,7 +1,12 @@
+import { Fragment } from "react";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
 export default function ProtectedRoute({ children }) {
   const { user } = useAuth();
-  return user ? children : <Navigate to="/login" />;
+  if (!user) {
+    return <Navigate to="/login" />;
+  }
+  // Key by UID so protected pages reset in-memory state when switching accounts
+  return <Fragment key={user.uid}>{children}</Fragment>;
 }

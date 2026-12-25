@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { searchJobs } from "../utils/jobApi";
 import { saveData, getData } from "../utils/storage";
+import { getSafeExternalUrl } from "../utils/safeUrl";
 
 const POPULAR_ROLES = ["Software Engineer", "Frontend Developer", "Backend Intern", "Data Analyst", "AI Engineer"];
 
@@ -16,19 +17,39 @@ export default function JobBoard() {
     return new Set(saved.map((j) => j.id));
   });
 
+  const searchRequestIdRef = useRef(0);
+  const searchAbortRef = useRef(null);
+
   const handleSearch = async (overrideRole) => {
     const targetRole = overrideRole !== undefined ? overrideRole : role;
     if (!targetRole.trim() && !location.trim()) return;
+
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
+    const requestId = ++searchRequestIdRef.current;
     setLoading(true);
     setError(null);
     setSearched(true);
     try {
-      const results = await searchJobs({ role: targetRole, location });
+      const results = await searchJobs(
+        { role: targetRole, location },
+        { signal: controller.signal }
+      );
+      if (requestId !== searchRequestIdRef.current) return;
       setJobs(results);
-    } catch {
+    } catch (err) {
+      if (err?.name === "AbortError" || requestId !== searchRequestIdRef.current) {
+        return;
+      }
       setError("Unable to reach job listings service right now. Please check your connection or search again.");
     } finally {
-      setLoading(false);
+      if (requestId === searchRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -177,15 +198,21 @@ export default function JobBoard() {
                 >
                   {isSaved ? "✓ Saved to Tracker" : "+ Save Opportunity"}
                 </button>
-                <a
-                  href={job.redirect_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn-primary"
-                  style={{ textDecoration: "none", padding: "10px 20px", fontSize: "13px" }}
-                >
-                  Apply on Adzuna →
-                </a>
+                {getSafeExternalUrl(job.redirect_url) ? (
+                  <a
+                    href={getSafeExternalUrl(job.redirect_url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-primary"
+                    style={{ textDecoration: "none", padding: "10px 20px", fontSize: "13px" }}
+                  >
+                    Apply on Adzuna →
+                  </a>
+                ) : (
+                  <span style={{ fontSize: "12px", color: "#94A3B8" }}>
+                    Link unavailable
+                  </span>
+                )}
               </div>
             </div>
           );
