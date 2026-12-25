@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { saveData, getData } from "../utils/storage";
 import { extractSkills } from "../utils/aiApi";
 
@@ -58,6 +58,12 @@ export default function JDAnalyzer() {
 
   const analyzeRequestIdRef = useRef(0);
   const analyzeAbortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      analyzeAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleAnalyze = async () => {
     if (!jdText.trim() || loading) return;

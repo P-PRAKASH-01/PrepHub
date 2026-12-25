@@ -198,26 +198,65 @@ export async function readJsonBody(req, maxBytes = 32 * 1024) {
   }
 }
 
+function createResponseTooLargeError() {
+  const err = new Error("Upstream response exceeded maximum allowed size.");
+  err.name = "ResponseTooLargeError";
+  err.code = "UPSTREAM_RESPONSE_TOO_LARGE";
+  err.statusCode = 502;
+  return err;
+}
+
 /**
- * Safely parses an upstream JSON response while enforcing a maximum byte size.
+ * Incrementally reads a streamed upstream JSON response while enforcing a
+ * strict maximum decoded byte size. Cancels the stream immediately when the
+ * limit is exceeded without buffering the full body.
  */
 export async function readUpstreamJsonWithLimit(response, maxBytes = 256 * 1024) {
   const cl = response.headers?.get?.("content-length");
   if (cl) {
     const contentLength = Number(cl);
     if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      const err = new Error("Upstream response exceeded maximum allowed size.");
-      err.name = "ResponseTooLargeError";
-      throw err;
+      if (response.body?.cancel) {
+        await response.body.cancel().catch(() => {});
+      }
+      throw createResponseTooLargeError();
     }
   }
 
+  // Preferred path: incremental Web ReadableStream reading with immediate cancel
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk =
+          value instanceof Uint8Array ? value : Buffer.from(value || []);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw createResponseTooLargeError();
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+
+    const combined = Buffer.concat(
+      chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from(c)))
+    );
+    return JSON.parse(combined.toString("utf8"));
+  }
+
+  // Fallback for test doubles that expose only text() or json()
   if (typeof response.text === "function") {
     const text = await response.text();
     if (Buffer.byteLength(text, "utf8") > maxBytes) {
-      const err = new Error("Upstream response exceeded maximum allowed size.");
-      err.name = "ResponseTooLargeError";
-      throw err;
+      throw createResponseTooLargeError();
     }
     return JSON.parse(text);
   }
@@ -226,9 +265,7 @@ export async function readUpstreamJsonWithLimit(response, maxBytes = 256 * 1024)
     const data = await response.json();
     const serializedBytes = Buffer.byteLength(JSON.stringify(data), "utf8");
     if (serializedBytes > maxBytes) {
-      const err = new Error("Upstream response exceeded maximum allowed size.");
-      err.name = "ResponseTooLargeError";
-      throw err;
+      throw createResponseTooLargeError();
     }
     return data;
   }
@@ -236,20 +273,53 @@ export async function readUpstreamJsonWithLimit(response, maxBytes = 256 * 1024)
   throw new Error("Unsupported upstream response body.");
 }
 
+const SAFE_RETRY_METHODS = new Set(["GET", "HEAD"]);
+const MAX_ALLOWED_RETRIES = 3;
+const MAX_ALLOWED_RETRY_DELAY_MS = 5000;
+
 /**
- * Performs a bounded retry only for safe/idempotent operations and transient
- * upstream statuses (502, 503, 504) or transient network errors.
+ * Performs a bounded retry ONLY for safe/idempotent HTTP methods (GET, HEAD)
+ * unless allowUnsafeMethod is explicitly set to true. Rejects invalid retry
+ * configurations.
  */
 export async function fetchWithBoundedRetry(
   url,
-  init,
+  init = {},
   {
     fetchImpl = fetch,
     maxRetries = 1,
     baseDelayMs = 200,
     retryableStatuses = [502, 503, 504],
+    allowUnsafeMethod = false,
   } = {}
 ) {
+  if (
+    !Number.isInteger(maxRetries) ||
+    maxRetries < 0 ||
+    maxRetries > MAX_ALLOWED_RETRIES
+  ) {
+    throw new RangeError(
+      `maxRetries must be an integer between 0 and ${MAX_ALLOWED_RETRIES}.`
+    );
+  }
+  if (
+    typeof baseDelayMs !== "number" ||
+    !Number.isFinite(baseDelayMs) ||
+    baseDelayMs < 0 ||
+    baseDelayMs > MAX_ALLOWED_RETRY_DELAY_MS
+  ) {
+    throw new RangeError(
+      `baseDelayMs must be a finite number between 0 and ${MAX_ALLOWED_RETRY_DELAY_MS}.`
+    );
+  }
+
+  const method = String(init.method || "GET").toUpperCase();
+  if (maxRetries > 0 && !SAFE_RETRY_METHODS.has(method) && !allowUnsafeMethod) {
+    throw new Error(
+      `Automatic retries are disallowed for unsafe HTTP method '${method}'.`
+    );
+  }
+
   let attempt = 0;
 
   while (true) {

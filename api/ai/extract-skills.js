@@ -372,18 +372,33 @@ export function createExtractSkillsHandler(deps = {}) {
 
         return sendJson(res, 200, { skills });
       } catch (err) {
+        const isTooLarge = err?.name === "ResponseTooLargeError";
         const isTimeout =
           err?.name === "TimeoutError" || err?.name === "AbortError";
-        safeLog("error", isTimeout ? "hf_timeout" : "hf_request_failed", {
-          requestId,
-          route: "/api/ai/extract-skills",
-          errorName: err?.name || "Error",
-        });
+        safeLog(
+          "error",
+          isTooLarge
+            ? "hf_response_too_large"
+            : isTimeout
+            ? "hf_timeout"
+            : "hf_request_failed",
+          {
+            requestId,
+            route: "/api/ai/extract-skills",
+            errorName: err?.name || "Error",
+          }
+        );
         return sendError(
           res,
           isTimeout ? 504 : 502,
-          isTimeout ? "UPSTREAM_TIMEOUT" : "UPSTREAM_ERROR",
-          isTimeout
+          isTooLarge
+            ? "UPSTREAM_RESPONSE_TOO_LARGE"
+            : isTimeout
+            ? "UPSTREAM_TIMEOUT"
+            : "UPSTREAM_ERROR",
+          isTooLarge
+            ? "AI provider response exceeded the allowed size limit."
+            : isTimeout
             ? "AI analysis timed out. Please try again."
             : "AI extraction service encountered an error. Please try again later.",
           { requestId }

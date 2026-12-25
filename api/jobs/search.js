@@ -321,18 +321,33 @@ export function createJobSearchHandler(deps = {}) {
 
         return sendJson(res, 200, { results, page });
       } catch (err) {
+        const isTooLarge = err?.name === "ResponseTooLargeError";
         const isTimeout =
           err?.name === "TimeoutError" || err?.name === "AbortError";
-        safeLog("error", isTimeout ? "adzuna_timeout" : "adzuna_request_failed", {
-          requestId,
-          route: "/api/jobs/search",
-          errorName: err?.name || "Error",
-        });
+        safeLog(
+          "error",
+          isTooLarge
+            ? "adzuna_response_too_large"
+            : isTimeout
+            ? "adzuna_timeout"
+            : "adzuna_request_failed",
+          {
+            requestId,
+            route: "/api/jobs/search",
+            errorName: err?.name || "Error",
+          }
+        );
         return sendError(
           res,
           isTimeout ? 504 : 502,
-          isTimeout ? "UPSTREAM_TIMEOUT" : "UPSTREAM_ERROR",
-          isTimeout
+          isTooLarge
+            ? "UPSTREAM_RESPONSE_TOO_LARGE"
+            : isTimeout
+            ? "UPSTREAM_TIMEOUT"
+            : "UPSTREAM_ERROR",
+          isTooLarge
+            ? "Job search provider response exceeded the allowed size limit."
+            : isTimeout
             ? "Job search timed out. Please try again."
             : "Job search service encountered an error. Please try again later.",
           { requestId }

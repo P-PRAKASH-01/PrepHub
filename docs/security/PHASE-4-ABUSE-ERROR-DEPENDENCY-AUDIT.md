@@ -39,25 +39,35 @@ Files inspected and modified: `api/_lib/http.js`, `api/ai/extract-skills.js`, `a
 2. **Vercel Client IP Precedence (`api/_lib/http.js`):**
    - Updated `getClientIp(req)` to check `x-vercel-forwarded-for` → `x-real-ip` → `x-forwarded-for` (first hop, bounded length `<= 64`).
 3. **Upstream Response Size Limits (`api/_lib/http.js`, both endpoints):**
-   - Added `readUpstreamJsonWithLimit(response, maxBytes)` (`256 KB` for Hugging Face, `512 KB` for Adzuna), enforcing limits against both `Content-Length` and decoded body size.
-4. **Bounded Retry Policy (`api/_lib/http.js`, `api/jobs/search.js`, `api/ai/extract-skills.js`):**
-   - Added `fetchWithBoundedRetry()`.
-   - **Adzuna (`GET`, idempotent):** max **1 retry** on transient `502`/`503`/`504` or non-timeout network errors; never retries `4xx`, `429`, or timeouts.
-   - **Hugging Face (`POST`, expensive inference):** **0 automatic retries** to prevent cost amplification and duplicate requests.
+   - Updated `readUpstreamJsonWithLimit(response, maxBytes)` (`256 KB` for Hugging Face, `512 KB` for Adzuna) to read Web `ReadableStream` chunks incrementally and call `reader.cancel()` immediately when decoded bytes exceed `maxBytes` (no full-body buffering).
+   - Both endpoints return HTTP `502` with explicit error code `UPSTREAM_RESPONSE_TOO_LARGE`.
+4. **Enforceable Safe-Method Retry Policy (`api/_lib/http.js`, `api/jobs/search.js`, `api/ai/extract-skills.js`):**
+   - `fetchWithBoundedRetry()` validates `maxRetries` (`0..3`) and `baseDelayMs` (`0..5000`), and **throws** if `maxRetries > 0` is used on non-idempotent methods (`POST`, `PUT`, `PATCH`, `DELETE`) without explicit `allowUnsafeMethod: true`.
+   - **Adzuna (`GET`):** max **1 retry** on transient `502`/`503`/`504` or non-timeout network errors; never retries `4xx`, `429`, or timeouts.
+   - **Hugging Face (`POST`):** **0 automatic retries** to prevent cost amplification and duplicate inference.
 5. **Top-level Safe Exception Boundary (both endpoints):**
-   - Wrapped handlers in `try/catch` returning standardized `500 INTERNAL_ERROR` with `requestId`, redacted logging, and zero stack traces or secret leakage.
+   - Wrapped entire handlers (including `getOrCreateRequestId`) in `try/catch` returning standardized `500 INTERNAL_ERROR` with `requestId`, redacted logging, and zero stack traces or secret leakage.
 6. **Frontend Resilience (`src/utils/aiApi.js`, `src/utils/jobApi.js`, `src/pages/JobBoard.jsx`, `src/pages/JDAnalyzer.jsx`):**
-   - Forwarded optional `AbortSignal` and preserved `err.status`, `err.code`, and `err.requestId`.
-   - Aborted superseded in-flight requests via `AbortController`, silently ignored `AbortError`, prevented duplicate AI submissions while `loading`, and preserved existing results/data on failure.
+   - Distinguishes three distinct protections:
+     - **Duplicate-submission prevention:** `JDAnalyzer.jsx` blocks parallel button clicks while `loading` is `true` (`if (!jdText.trim() || loading) return`).
+     - **Request cancellation:** `JDAnalyzer.jsx` aborts any in-flight request on component unmount via `useEffect` cleanup; `JobBoard.jsx` aborts superseded searches when users trigger a new query or popular role pill.
+     - **Stale-response protection:** Both pages check monotonically increasing request ID refs before applying responses or errors.
+   - Existing user data is preserved when a new request fails.
 
 ---
 
-## 4. Rate-Limit Configuration & Rationale
+## 4. Rate-Limit Configuration & Production Guarantees
 
-| Endpoint | Default Per-User Limit | Default Per-IP Limit | Window | Store |
-| :--- | :--- | :--- | :--- | :--- |
-| `/api/ai/extract-skills` | `10` req (`RATE_LIMIT_AI_MAX`) | `20` req (`RATE_LIMIT_AI_IP_MAX`) | `60s` (`RATE_LIMIT_WINDOW_MS`) | Upstash Redis atomic Lua `EVAL` (fail-closed if configured & down); bounded memory fallback for local dev only |
-| `/api/jobs/search` | `20` req (`RATE_LIMIT_JOBS_MAX`) | `40` req (`RATE_LIMIT_JOBS_IP_MAX`) | `60s` (`RATE_LIMIT_WINDOW_MS`) | Same |
+| Endpoint | Default Per-User Limit | Default Per-IP Limit | Window |
+| :--- | :--- | :--- | :--- |
+| `/api/ai/extract-skills` | `10` req (`RATE_LIMIT_AI_MAX`) | `20` req (`RATE_LIMIT_AI_IP_MAX`) | `60s` (`RATE_LIMIT_WINDOW_MS`) |
+| `/api/jobs/search` | `20` req (`RATE_LIMIT_JOBS_MAX`) | `40` req (`RATE_LIMIT_JOBS_IP_MAX`) | `60s` (`RATE_LIMIT_WINDOW_MS`) |
+
+- **Local development fallback (in-memory `Map`):** Single-instance only; **NOT globally reliable** across concurrent Vercel serverless isolates.
+- **Production shared rate limiting (Upstash Redis):** Set these Vercel environment variables:
+  - `UPSTASH_REDIS_REST_URL`
+  - `UPSTASH_REDIS_REST_TOKEN`
+  - `REQUIRE_SHARED_RATE_LIMIT=true` (ensures missing/unavailable Redis **fails closed** with HTTP `503 RATE_LIMIT_UNAVAILABLE` rather than degrading to per-instance memory).
 
 ---
 

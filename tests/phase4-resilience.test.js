@@ -307,6 +307,163 @@ test("Jobs endpoint retries once on transient 503 and returns requestId on unhan
   assert.ok(!badRes.getRawBody().includes("secret crash"));
 });
 
+test("readUpstreamJsonWithLimit rejects oversized chunked streams without Content-Length and cancels immediately", async () => {
+  let cancelled = false;
+  let reads = 0;
+
+  const streamResponse = {
+    headers: { get: () => null },
+    body: {
+      getReader() {
+        return {
+          async read() {
+            reads++;
+            if (reads <= 5) {
+              return { done: false, value: new Uint8Array(600).fill(97) };
+            }
+            return { done: true, value: undefined };
+          },
+          async cancel() {
+            cancelled = true;
+          },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+
+  await assert.rejects(
+    readUpstreamJsonWithLimit(streamResponse, 1024),
+    (err) =>
+      err.name === "ResponseTooLargeError" &&
+      err.code === "UPSTREAM_RESPONSE_TOO_LARGE"
+  );
+  assert.equal(cancelled, true, "Stream must be cancelled when maxBytes exceeded");
+  assert.equal(reads, 2, "Must stop reading as soon as chunk pushes total over 1024 bytes");
+});
+
+test("both HF and Adzuna endpoints return UPSTREAM_RESPONSE_TOO_LARGE on oversized streams", async () => {
+  const oversizedStream = () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    body: {
+      getReader() {
+        let count = 0;
+        return {
+          async read() {
+            count++;
+            if (count === 1) {
+              return { done: false, value: new Uint8Array(600 * 1024).fill(65) };
+            }
+            return { done: true, value: undefined };
+          },
+          async cancel() {},
+          releaseLock() {},
+        };
+      },
+    },
+  });
+
+  const aiHandler = createExtractSkillsHandler({
+    env: baseEnv(),
+    certsOverride: TEST_CERTS,
+    fetchImpl: async () => oversizedStream(),
+  });
+  const aiRes = createMockRes();
+  await aiHandler(
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${signJwt()}`,
+        "content-type": "application/json",
+      },
+      body: { jdText: "Software Engineer skilled in React and Node.js." },
+    },
+    aiRes
+  );
+  assert.equal(aiRes.statusCode, 502);
+  assert.equal(aiRes.getJson().error.code, "UPSTREAM_RESPONSE_TOO_LARGE");
+
+  const jobsHandler = createJobSearchHandler({
+    env: baseEnv(),
+    certsOverride: TEST_CERTS,
+    fetchImpl: async () => oversizedStream(),
+  });
+  const jobsRes = createMockRes();
+  await jobsHandler(
+    {
+      method: "GET",
+      url: "/api/jobs/search?role=SWE&location=India",
+      headers: { authorization: `Bearer ${signJwt()}` },
+    },
+    jobsRes
+  );
+  assert.equal(jobsRes.statusCode, 502);
+  assert.equal(jobsRes.getJson().error.code, "UPSTREAM_RESPONSE_TOO_LARGE");
+});
+
+test("fetchWithBoundedRetry rejects unsafe methods with retries and invalid retry config", async () => {
+  await assert.rejects(
+    fetchWithBoundedRetry(
+      "https://example.com/ai",
+      { method: "POST" },
+      { maxRetries: 1, baseDelayMs: 0, fetchImpl: async () => ({ status: 503 }) }
+    ),
+    /unsafe HTTP method 'POST'/
+  );
+
+  await assert.rejects(
+    fetchWithBoundedRetry(
+      "https://example.com/item",
+      { method: "DELETE" },
+      { maxRetries: 1, baseDelayMs: 0, fetchImpl: async () => ({ status: 503 }) }
+    ),
+    /unsafe HTTP method 'DELETE'/
+  );
+
+  // maxRetries: 0 on POST is permitted (single attempt)
+  let postCalls = 0;
+  await fetchWithBoundedRetry(
+    "https://example.com/ai",
+    { method: "POST" },
+    {
+      maxRetries: 0,
+      baseDelayMs: 0,
+      fetchImpl: async () => {
+        postCalls++;
+        return { status: 503 };
+      },
+    }
+  );
+  assert.equal(postCalls, 1);
+
+  await assert.rejects(
+    fetchWithBoundedRetry(
+      "https://example.com/jobs",
+      { method: "GET" },
+      { maxRetries: -1, baseDelayMs: 0, fetchImpl: async () => ({ status: 200 }) }
+    ),
+    RangeError
+  );
+  await assert.rejects(
+    fetchWithBoundedRetry(
+      "https://example.com/jobs",
+      { method: "GET" },
+      { maxRetries: 10, baseDelayMs: 0, fetchImpl: async () => ({ status: 200 }) }
+    ),
+    RangeError
+  );
+  await assert.rejects(
+    fetchWithBoundedRetry(
+      "https://example.com/jobs",
+      { method: "GET" },
+      { maxRetries: 1, baseDelayMs: 10000, fetchImpl: async () => ({ status: 200 }) }
+    ),
+    RangeError
+  );
+});
+
 test("rate limit resets cleanly after window expires", async () => {
   const start = 1_700_000_000_000;
   const r1 = await enforceRateLimit({
