@@ -26,7 +26,7 @@ const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 export function getAllowedOrigins(env = process.env) {
   const configured = (env.ALLOWED_ORIGINS || "")
     .split(",")
-    .map((o) => o.trim())
+    .map((o) => o.trim().replace(/\/+$/, ""))
     .filter(Boolean);
 
   if (configured.length > 0) {
@@ -74,16 +74,23 @@ export function applyOriginGuard(req, res, env = process.env) {
   }
 
   const allowedOrigins = getAllowedOrigins(env);
-  let originHost = null;
+  let originUrl = null;
   try {
-    originHost = new URL(origin).host;
+    originUrl = new URL(origin);
   } catch {
     return { allowed: false };
   }
 
+  const isProd =
+    env.VERCEL_ENV === "production" || env.NODE_ENV === "production";
+  const normalizedOrigin = origin.replace(/\/+$/, "");
   const reqHost = req.headers?.host;
-  const isSameHost = Boolean(reqHost && originHost === reqHost);
-  const isListed = allowedOrigins.includes(origin);
+  const isSameHost = Boolean(
+    reqHost &&
+      originUrl.host === reqHost &&
+      (!isProd || originUrl.protocol === "https:")
+  );
+  const isListed = allowedOrigins.includes(normalizedOrigin);
 
   if (!isSameHost && !isListed) {
     return { allowed: false };
