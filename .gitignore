@@ -70,7 +70,19 @@ coverage/
 .yarn/install-state.gz
 .pnp.*
 
-# Private files
+# Vercel & Firebase local state
+.vercel/
+.firebase/
+firebase-debug*.log
+firestore-debug*.log
+ui-debug*.log
+
+# Private files & credentials
 *.pem
 *.key
 *.crt
+*.p12
+*.pfx
+*.secret
+*serviceAccount*.json
+*credentials*.json
